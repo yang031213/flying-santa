@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Source of the sprite sheets next to this file (santa*.png, trees.png, gifts.png, hat.png, icon.png).
+<!-- Source of the sprite sheets next to this file (santa*.png, trees.png, gifts.png, hat.png, icon.png, crystals.png, star.png).
      Everything is drawn here with canvas paths. Open it in a browser to see the sheets; change a
      color or a shape, then right-click each sheet and save it over the matching PNG.
      The cell sizes and anchors at the bottom must match windows/Sprites.cs. -->
 <html lang="en"><head><meta charset="utf-8"><title>Flying Santa sprites</title>
 <style>body{margin:16px;background:#6E93B8;color:#fff;font:14px system-ui}canvas{display:block;margin:8px 0 24px}</style></head><body>
-santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>hat.png<canvas id="hat"></canvas>icon.png<canvas id="icon"></canvas>santa-wave.png<canvas id="santa-wave"></canvas>santa-oops.png<canvas id="santa-oops"></canvas>
+santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>hat.png<canvas id="hat"></canvas>icon.png<canvas id="icon"></canvas>crystals.png<canvas id="crystals"></canvas>star.png<canvas id="star"></canvas>santa-wave.png<canvas id="santa-wave"></canvas>santa-oops.png<canvas id="santa-oops"></canvas>
 <script>
 const TAU=Math.PI*2;
 const lg=(c,x0,y0,x1,y1,...s)=>{const g=c.createLinearGradient(x0,y0,x1,y1);s.forEach((v,i)=>g.addColorStop(i/(s.length-1),v));return g};
@@ -93,6 +93,13 @@ function hatIcon(c){
  E(c,212,134,30,30,'#FFFDF8');E(c,219,143,19,17,'#DFE6F2');E(c,205,125,14,13,'#FFFFFF');
  c.fillStyle='#FFFDF8';c.beginPath();c.roundRect(14,164,212,58,29);c.fill();c.fillStyle='#DFE6F2';c.beginPath();c.roundRect(30,198,182,16,8);c.fill()}
 
+// real six-armed snow crystals, three patterns, 44 px across
+function crystal(c,k){c.lineCap='round';for(const[col,w]of[['rgba(120,160,205,.55)',5],['#FFFFFF',2.6]]){c.strokeStyle=col;c.lineWidth=w;for(let i=0;i<6;i++){c.save();c.rotate(i*TAU/6);c.beginPath();c.moveTo(0,0);c.lineTo(0,-20);
+  const V=(y,l)=>{c.moveTo(-l*.8,y-l*.62);c.lineTo(0,y);c.lineTo(l*.8,y-l*.62)};if(k==0){V(-8,6);V(-14,5)}else if(k==1){V(-12,8);c.moveTo(-3.4,-6);c.lineTo(3.4,-6)}else{V(-5.5,4);V(-10.5,6.5);V(-16,3.6)}c.stroke();c.restore()}}
+ E(c,0,0,2.6,2.6,'#fff')}
+// a little lit star for the string across the screen, 19 px from its middle to a tip
+function litStar(c){c.beginPath();for(let q=0;q<10;q++){const a=-Math.PI/2+q*Math.PI/5,r=q%2?9.5:19;c.lineTo(Math.cos(a)*r,Math.sin(a)*r)}c.closePath();c.lineJoin='round';c.lineWidth=5.2;c.strokeStyle=c.fillStyle=lg(c,0,-20,0,20,'#FFE49A','#FFD166');c.stroke();c.fill();E(c,-3.4,-3.8,5,3.8,'rgba(255,255,255,.8)')}
+
 /* ---------- sheets ---------- */
 function sheet(id,cols,rows,cw,ch,draw){const cv=document.getElementById(id);cv.width=cols*cw;cv.height=rows*ch;const c=cv.getContext('2d');
  for(let i=0;i<cols*rows;i++)c.drawImage(draw(i),(i%cols)*cw,(i/cols|0)*ch)}
@@ -108,4 +115,7 @@ sheet('gifts',5,1,84,84,i=>{const a=document.createElement('canvas');a.width=a.h
 // one 256 px icon with a dark rim, so the white brim shows on light taskbars too; app.ico holds the same picture
 sheet('icon',1,1,256,256,()=>{const a=document.createElement('canvas');a.width=a.height=256;const c=a.getContext('2d');c.translate(5,4);c.scale(.96,.96);hatIcon(c);
  const m=document.createElement('canvas');m.width=m.height=256;const k=m.getContext('2d');for(let i=0;i<32;i++)k.drawImage(a,Math.cos(i/32*TAU)*7,Math.sin(i/32*TAU)*7);k.globalCompositeOperation='source-in';k.fillStyle='#6E1C2A';k.fillRect(0,0,256,256);k.globalCompositeOperation='source-over';k.drawImage(a,0,0);return m});
+// anchor = the middle, so they can turn
+sheet('crystals',3,1,56,56,i=>{const a=document.createElement('canvas');a.width=a.height=56;const c=a.getContext('2d');c.translate(28,28);crystal(c,i);return a});
+sheet('star',1,1,52,52,()=>{const a=document.createElement('canvas');a.width=a.height=52;const c=a.getContext('2d');c.translate(26,26);litStar(c);return a});
 </script></body></html>

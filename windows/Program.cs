@@ -15,6 +15,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 
 namespace WinterIsComing;
@@ -58,10 +59,11 @@ static class Cfg
     public const int MaxGifts = 14;                // oldest presents on the ground vanish first
     public const float SurpriseGlowSec = 5;        // how long the trees shine after a "lights" present
     public const int MaxSnowmen = 4;               // presents stop bringing snowmen when this many are standing
-    public const float StrandPullSec = 2.4f;       // time it takes to pull a light string across the screen
-    public const float StrandBulbs = 44;           // distance between the little lights on it
+    public const float StrandPullSec = 2.4f;       // time it takes to pull the string of stars across the screen
     public const float ShowSec = 12;               // how long the fireworks go on at midnight on Christmas Eve
     public const float GreetingSec = 20;           // … and how long the greeting stays up
+    public const float CrystalShare = 0.15f;       // share of the near flakes that are six-armed crystals
+    public const float GustSpeed = 190;            // how fast a gust of wind carries the snow sideways
     public const int MaxParticles = 640;           // firework sparks on screen at once
 }
 
@@ -73,6 +75,8 @@ static class Rnd
 {
     static readonly Random R = new();
     public static float F(float a, float b) => a + (float)R.NextDouble() * (b - a);
+    /// One of n things: 0 … n - 1
+    public static int Pick(int n) => R.Next(n);
 }
 
 // MARK: - Flake
@@ -87,6 +91,8 @@ sealed class Flake
     public bool InFront;             // falls in front of windows
     public long IgnoreId = -1;       // don't land right back on the surface it came from
     public float IgnoreUntil;
+    public int Crystal;              // 0 = a soft round flake, 1 … 3 = a six-armed crystal
+    public float Spin;               // how fast a crystal turns
 }
 
 // MARK: - Snow pile (a height map drawn as a smooth white mound). y grows downwards.
@@ -327,7 +333,7 @@ sealed class LightString
 
 // MARK: - The snow world (all coordinates in logical pixels, y down)
 
-sealed class SnowWorld
+sealed partial class SnowWorld
 {
     static readonly Layer[] Layers =
     {
@@ -350,7 +356,7 @@ sealed class SnowWorld
     public readonly List<Snowball> Balls = new();
     public readonly Dictionary<long, LightString> Lights = new();
     public bool LightsOn;
-    public bool StrandsOn;            // the plain light strings across the whole screen
+    public bool StrandsOn;            // the string of stars across the whole screen
     public float StrandsUp;           // seconds since they were switched on
     /// The moment Christmas begins: seconds since midnight (negative = counting down)
     public float ShowTime;
@@ -481,6 +487,13 @@ sealed class SnowWorld
         f.Alpha = Rnd.F(L.AlphaMin, L.AlphaMax);
         f.X = Rnd.F(-40, W + 40);
         f.Y = y ?? -Rnd.F(2, 30);
+        f.Crystal = li == 2 && Rnd.F(0, 1) < Cfg.CrystalShare ? 1 + Rnd.Pick(3) : 0;
+        if (f.Crystal > 0)
+        {
+            f.Size = 10 + 2 * Rnd.Pick(4);
+            f.Vy *= 0.75f;                        // bigger, but light: it floats and slowly turns
+            f.Spin = Rnd.F(-0.8f, 0.8f);
+        }
     }
 
     /// front = in front of all windows (snow off a tree or Santa); otherwise it lands on or vanishes behind them
@@ -488,6 +501,7 @@ sealed class SnowWorld
     {
         var f = Obtain();
         f.Clump = true;
+        f.Crystal = 0;
         f.InFront = front;
         f.Layer = 2;
         f.Size = Rnd.F(2.5f, 5);
@@ -550,6 +564,7 @@ sealed class SnowWorld
             PollWindows(pollAcc, readWindows(), readTaskbarTop());
             pollAcc = 0;
         }
+        StepWeather(dt);
         StepFlakes(dt);
         if (dragBall != null) StepDrag(dragBall, dt, mx, my); else UpdateRolling(mx, my);
         StepBalls(dt);
@@ -646,7 +661,7 @@ sealed class SnowWorld
     void StepFlakes(float dt)
     {
         // A few sines at different frequencies add up to gusty wind
-        float wind = 14 * MathF.Sin(t * 0.11f) + 9 * MathF.Sin(t * 0.37f + 1.3f) + 6 * MathF.Sin(t * 0.9f + 0.4f);
+        float wind = 14 * MathF.Sin(t * 0.11f) + 9 * MathF.Sin(t * 0.37f + 1.3f) + 6 * MathF.Sin(t * 0.9f + 0.4f) + Gust * Cfg.GustSpeed;
         int normal = 0;
         for (int i = Flakes.Count - 1; i >= 0; i--)
         {
@@ -682,7 +697,7 @@ sealed class SnowWorld
                         float s = pile.Surface(c);
                         if (prevY <= s && f.Y > s)
                         {
-                            pile.Add(c, f.Clump ? 1.6f : f.Size * 0.16f);
+                            pile.Add(c, f.Clump ? 1.6f : MathF.Min(6, f.Size) * 0.16f);
                             gone = true;
                             break;
                         }
@@ -697,7 +712,7 @@ sealed class SnowWorld
                         if (!Ground.Occ[c])
                         {
                             float gain = GroundIsTaskbar ? Cfg.TaskbarGain : 1;
-                            Ground.Add(c, (f.Clump ? 1.6f : f.Size * 0.12f) * gain);
+                            Ground.Add(c, (f.Clump ? 1.6f : MathF.Min(6, f.Size) * 0.12f) * gain);
                         }
                         gone = true;
                     }
@@ -737,6 +752,7 @@ sealed class SnowWorld
                 Lights[w.Id] = s;
             }
             s.UpdateSwing(t);
+            s.Sway += Gust * (3 + 1.5f * MathF.Sin(t * 6));
             int front = i;
             s.Place(w, (x, y) =>
             {
@@ -956,7 +972,7 @@ sealed class SnowWorld
             float bottom = g.Y + g.Size * 0.5f;
             g.Vy = MathF.Min(g.Vy + Cfg.GiftFallDrag * dt, Cfg.GiftFallMax);
             g.Vx *= MathF.Max(0, 1 - 0.6f * dt);
-            g.X += (g.Vx + MathF.Sin(t * 2.1f + g.Phase) * 16) * dt;
+            g.X += (g.Vx + MathF.Sin(t * 2.1f + g.Phase) * 16 + Gust * 60) * dt;
             g.Y += g.Vy * dt;
             if (g.X < 16) { g.X = 16; g.Vx = MathF.Abs(g.Vx) * 0.4f; }
             else if (g.X > W - 16) { g.X = W - 16; g.Vx = -MathF.Abs(g.Vx) * 0.4f; }
@@ -1539,7 +1555,7 @@ sealed class SnowWorld
 
 // MARK: - Software renderer into a premultiplied BGRA buffer
 
-unsafe static class Render
+unsafe static partial class Render
 {
     static void Blend(uint* p, float a, float r, float g, float b)
     {
@@ -1555,25 +1571,8 @@ unsafe static class Render
     }
 
     // Soft round flake: solid center, fading edge
-    public static void Disc(uint* buf, int bw, int bh, float cx, float cy, float radius, float alpha)
-    {
-        int x0 = Math.Max(0, (int)MathF.Floor(cx - radius)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + radius));
-        int y0 = Math.Max(0, (int)MathF.Floor(cy - radius)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + radius));
-        float inv = 1 / radius;
-        for (int y = y0; y <= y1; y++)
-        {
-            float dy = (y + 0.5f - cy) * inv;
-            uint* row = buf + (long)y * bw;
-            for (int x = x0; x <= x1; x++)
-            {
-                float dx = (x + 0.5f - cx) * inv;
-                float d = MathF.Sqrt(dx * dx + dy * dy);
-                if (d >= 1) continue;
-                float a = d < 0.45f ? 1 - 0.4f * (d / 0.45f) : 0.6f * (1 - (d - 0.45f) / 0.55f);
-                Blend(row + x, a * alpha, 1, 1, 1);
-            }
-        }
-    }
+    public static void Disc(uint* buf, int bw, int bh, float cx, float cy, float radius, float alpha) =>
+        Glow(buf, bw, bh, cx, cy, radius, alpha, 1, 1, 1);
 
     // A pile: white mound above its edge with a thin blue-grey shadow just below it
     public static void Pile(uint* buf, int bw, int bh, Pile p, float s)
@@ -1610,24 +1609,43 @@ unsafe static class Render
     }
 
 
-    // Soft round glow in any color (same profile as a flake)
+    // Soft round glow in any color. Most of what we draw each frame is this, so it does four pixels at a time.
     public static void Glow(uint* buf, int bw, int bh, float cx, float cy, float radius, float alpha, float r, float g, float b)
     {
         if (alpha <= 0.003f || radius <= 0) return;
-        int x0 = Math.Max(0, (int)MathF.Floor(cx - radius)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + radius));
         int y0 = Math.Max(0, (int)MathF.Floor(cy - radius)), y1 = Math.Min(bh - 1, (int)MathF.Ceiling(cy + radius));
         float inv = 1 / radius;
+        var one = Vector128.Create(1f);
+        var full = Vector128.Create(255f);
+        var half = Vector128.Create(0.5f);
+        var low = Vector128.Create(0xFFu);
+        var (cr, cg, cb) = (Vector128.Create(r * 255), Vector128.Create(g * 255), Vector128.Create(b * 255));
+        var column = Vector128.Create(0.5f, 1.5f, 2.5f, 3.5f) - Vector128.Create(cx);
         for (int y = y0; y <= y1; y++)
         {
-            float dy = (y + 0.5f - cy) * inv;
+            float dy = (y + 0.5f - cy) * inv, wide = 1 - dy * dy;
+            if (wide <= 0) continue;
+            wide = MathF.Sqrt(wide) * radius;                    // only the part of this row inside the circle
+            int x0 = Math.Max(0, (int)MathF.Floor(cx - wide - 0.5f)), x1 = Math.Min(bw - 1, (int)MathF.Ceiling(cx + wide));
             uint* row = buf + (long)y * bw;
-            for (int x = x0; x <= x1; x++)
+            int x = x0;
+            for (; x + 3 <= x1; x += 4)
             {
-                float dx = (x + 0.5f - cx) * inv;
-                float d = MathF.Sqrt(dx * dx + dy * dy);
-                if (d >= 1) continue;
-                float a = d < 0.45f ? 1 - 0.4f * (d / 0.45f) : 0.6f * (1 - (d - 0.45f) / 0.55f);
-                Blend(row + x, a * alpha, r, g, b);
+                var dx = (column + Vector128.Create((float)x)) * inv;
+                var d = Vector128.Sqrt(dx * dx + Vector128.Create(dy * dy));
+                var a = Vector128.ConditionalSelect(Vector128.LessThan(d, Vector128.Create(0.45f)),
+                                                    one - d * (0.4f / 0.45f), (one - d) * (0.6f / 0.55f));
+                a = Vector128.Min(one, Vector128.Max(Vector128<float>.Zero, a * alpha));
+                var keep = one - a;
+                var p = Vector128.Load(row + x);
+                Vector128<uint> Mix(Vector128<float> color, int shift) => Vector128.ShiftLeft(Vector128.ConvertToInt32(Vector128.Min(full,
+                    color * a + Vector128.ConvertToSingle((Vector128.ShiftRightLogical(p, shift) & low).AsInt32()) * keep + half)).AsUInt32(), shift);
+                (Mix(cb, 0) | Mix(cg, 8) | Mix(cr, 16) | Mix(full, 24)).Store(row + x);
+            }
+            for (; x <= x1; x++)
+            {
+                float dx = (x + 0.5f - cx) * inv, d = MathF.Sqrt(dx * dx + dy * dy);
+                if (d < 1) Blend(row + x, (d < 0.45f ? 1 - 0.4f * (d / 0.45f) : 0.6f * (1 - (d - 0.45f) / 0.55f)) * alpha, r, g, b);
             }
         }
     }
@@ -1771,7 +1789,7 @@ unsafe static class Render
     }
 
     // A string of fairy lights: a thin dark wire with colorful twinkling bulbs hanging from it
-    public static void Lights(uint* buf, int bw, int bh, LightString ls, float t, float s)
+    public static void Lights(uint* buf, int bw, int bh, LightString ls, float t, float s, float night = 0)
     {
         for (int i = 1; i < ls.Wire.Count; i++)
         {
@@ -1787,60 +1805,62 @@ unsafe static class Render
             if (reveal <= 0) continue;
             float k = 0.75f + 0.25f * MathF.Sin(t * b.Speed + b.Phase);
             var (r, g, bl) = LightString.Colors[b.Color];
-            Glow(buf, bw, bh, b.X * s, b.Y * s, Cfg.BulbGlow / 2 * s, 0.8f * k * reveal, r, g, bl);
+            Glow(buf, bw, bh, b.X * s, b.Y * s, Cfg.BulbGlow / 2 * (1 + 0.4f * night) * s, 0.8f * k * reveal, r, g, bl);
             // keep the center colorful: only 20% toward white
             Glow(buf, bw, bh, b.X * s, b.Y * s, Cfg.BulbCore / 2 * s * 1.3f, (0.85f + 0.15f * k) * reveal,
                  r + (1 - r) * 0.2f, g + (1 - g) * 0.2f, bl + (1 - bl) * 0.2f);
         }
     }
 
-    // Plain light strings from the left edge of the screen to the right: a thin wire each, with small warm lights
-    // that slowly breathe. Height at the left and right edge, droop (all in logical pixels), number of arcs.
-    public static readonly (float left, float right, float sag, int arcs)[] Strands =
-    {
-        (10, 26, 44, 3), (52, 14, 62, 2), (24, 70, 88, 1),
-    };
+    // A string of little stars from the left edge of the screen to the right: a thin golden wire in shallow arcs,
+    // and stars hanging from it at different heights that slowly breathe. (All in logical pixels.)
+    public static readonly float[] StarDrop = { 30, 58, 20, 46, 74, 36 };
+    static readonly SpriteSheet starArt = new("star.png", 1, 52, 52, 26, 26);
 
-    public static float StrandY(int i, float x, float w)
+    public static int StarArcs(float w) => Math.Max(2, (int)MathF.Round(w / 320));
+
+    public static float StarWireY(float x, float w)
     {
-        var (left, right, sag, arcs) = Strands[i];
-        float u = Math.Clamp(x / w, 0, 1), f = u * arcs - MathF.Floor(u * arcs);
-        return left + (right - left) * u + sag * 4 * f * (1 - f);
+        float u = Math.Clamp(x / w, 0, 1) * StarArcs(w), f = u - MathF.Floor(u);
+        return 7 + 24 * 4 * f * (1 - f);
     }
 
-    /// How far string i has been pulled across, one after another from left to right
-    public static float StrandEnd(int i, float up, float w)
+    /// How far the string has been pulled across (a little past the edge, so the last stars can drop too)
+    public static float StrandEnd(float up, float w)
     {
-        float k = 1 - Math.Clamp((up - i * 0.4f) / Cfg.StrandPullSec, 0, 1);
-        return w * (1 - k * k);
+        float k = 1 - Math.Clamp(up / Cfg.StrandPullSec, 0, 1);
+        return (w + 160) * (1 - k * k);
     }
 
     public static void LightStrands(uint* buf, int bw, int bh, SnowWorld world, float s)
     {
-        float w = world.W, t = world.Time, half = MathF.Max(0.5f, 0.55f * s);
-        for (int i = 0; i < Strands.Length; i++)
+        float w = world.W, t = world.Time, half = MathF.Max(0.5f, 0.6f * s), end = StrandEnd(world.StrandsUp, w);
+        // the wire, column by column (it is never steep), with soft edges
+        for (int px = 0; px < Math.Min(bw, (int)(end * s)); px++)
         {
-            float end = StrandEnd(i, world.StrandsUp, w);
-            // the wire, column by column (it is never steep), with soft edges
-            for (int px = 0; px < Math.Min(bw, (int)(end * s)); px++)
-            {
-                float y = StrandY(i, (px + 0.5f) / s, w) * s;
-                for (int py = Math.Max(0, (int)(y - half)); py < bh && py < y + half; py++)
-                    Blend(buf + (long)py * bw + px, 0.6f * MathF.Min(1, MathF.Min(py + 1 - (y - half), y + half - py)), 0.16f, 0.18f, 0.17f);
-            }
-            int n = Math.Max(1, (int)(w / Cfg.StrandBulbs));
-            for (int k = 0; k < n; k++)
-            {
-                float x = (k + 0.25f + 0.25f * i) * w / n;
-                if (x > end) break;
-                float a = 0.72f + 0.28f * MathF.Sin(t * 0.9f + k * 2.4f + i * 1.3f), y = StrandY(i, x, w) + 2.5f;
-                Glow(buf, bw, bh, x * s, y * s, 9 * s, 0.34f * a, 1f, 0.76f, 0.36f);
-                Circle(buf, bw, bh, x * s, y * s, 1.7f * s, 1f, 0.86f, 0.55f, 0.9f * a);
-            }
+            float y = StarWireY((px + 0.5f) / s, w) * s;
+            for (int py = Math.Max(0, (int)(y - half)); py < bh && py < y + half; py++)
+                Blend(buf + (long)py * bw + px, 0.62f * MathF.Min(1, MathF.Min(py + 1 - (y - half), y + half - py)), 0.84f, 0.74f, 0.52f);
+        }
+        int n = StarArcs(w) * StarDrop.Length;
+        for (int i = 0; i < n; i++)
+        {
+            float x = (i + 0.5f) * w / n, k = Math.Clamp((end - x) / 160, 0, 1);
+            if (k <= 0) break;
+            k = 1 - (1 - k) * (1 - k);
+            float len = StarDrop[i % StarDrop.Length] * k, y = StarWireY(x, w), a = (0.72f + 0.28f * MathF.Sin(t * 1.2f + i * 1.9f)) * k;
+            float sway = MathF.Sin(t * 0.9f + i) * 3 + world.Gust * (0.12f + 0.05f * MathF.Sin(t * 5 + i)) * len;
+            float r = i % 2 == 1 ? 9.5f : 7, sx = x + sway, sy = y + len + r * 0.8f;
+            Line(buf, bw, bh, x * s, y * s, sx * s, (y + len) * s, 0.9f * s, 0.84f, 0.74f, 0.52f, 0.5f * k);
+            float mx = (x + sx) / 2 * s, my = (y + len / 2) * s;
+            Glow(buf, bw, bh, mx, my, 7 * s, 0.35f * a, 1f, 0.80f, 0.50f);
+            Circle(buf, bw, bh, mx, my, 1.4f * s, 1f, 0.92f, 0.74f, a);
+            Glow(buf, bw, bh, sx * s, sy * s, r * (2.7f + 0.8f * world.Night) * s, (0.42f + 0.18f * world.Night) * a, 1f, 0.78f, 0.43f);
+            starArt.Draw(buf, bw, bh, 0, sx * s, sy * s, r / 9.5f * s, angle: 0.003f + sway * 0.03f);
         }
     }
 
-    /// The big number while counting down, then the greeting: written in the same warm lights as the strings
+    /// The big number while counting down, then the greeting: written in small warm lights
     static void Show(uint* buf, int bw, int bh, SnowWorld w, float s)
     {
         if (w.ShowTime < 0)
@@ -1924,14 +1944,14 @@ unsafe static class Render
 
     // A snowy Christmas tree along the bottom of the screen: the picture, on top the parts that move
     // (twinkling fairy lights and a glowing star), and the snow it stands in.
-    public static void Tree(uint* buf, int bw, int bh, XmasTree tr, Pile ground, float t, float s)
+    public static void Tree(uint* buf, int bw, int bh, XmasTree tr, Pile ground, float t, float s, float gust = 0, float night = 0)
     {
         float x = tr.X * s, y0 = ground.TopY * s, z = tr.Size * TreeUnit * s;
-        float angle = MathF.Sin(t * 22) * 0.05f * tr.Shake, cs = MathF.Cos(angle), sn = MathF.Sin(angle);
+        float angle = MathF.Sin(t * 22) * 0.05f * tr.Shake + gust * (0.035f + 0.02f * MathF.Sin(t * 6 + tr.Seed)), cs = MathF.Cos(angle), sn = MathF.Sin(angle);
         treeArt.Draw(buf, bw, bh, tr.Look, x, y0, z, still: true, angle: angle);
 
         var (w, h) = TreeShape(tr.Look);
-        float shine = MathF.Min(1, tr.Bright * 1.6f), starUp = 156 * h * z;
+        float shine = MathF.Max(MathF.Min(1, tr.Bright * 1.6f), 0.4f * night), starUp = 156 * h * z;
         Glow(buf, bw, bh, x + starUp * sn, y0 - starUp * cs, (26 + 22 * shine) * z,
              0.34f + 0.10f * MathF.Sin(t * 2 + tr.Seed) + 0.35f * shine, 1f, 0.84f, 0.43f);
         for (int k = 0; k < treeLights.Length; k++)
@@ -2005,8 +2025,9 @@ unsafe static class Render
         foreach (var f in w.Flakes) if (!f.Clump && f.Layer < 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, s);
         Pile(buf, bw, bh, w.Ground, s);
-        if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s);
-        foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
+        if (w.Meteor is { } star) ShootingStar(buf, bw, bh, star, s);
+        if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s, w.Gust, w.Night);
+        foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s, w.Night);
         if (w.StrandsOn) LightStrands(buf, bw, bh, w, s);
         if (w.ShowOn) Show(buf, bw, bh, w, s);
         // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
@@ -2025,7 +2046,9 @@ unsafe static class Render
             if (w.Hat != null) hatArt.Draw(buf, bw, bh, 0, w.Hat.X * s, w.Hat.Y * s, s, angle: w.Hat.Angle);
             Santa(buf, bw, bh, w.SleighX, w.SleighY, w.SleighDir, w.Time, s, w.SleighAngle, w.SantaPose);
         }
-        foreach (var f in w.Flakes) if (f.Clump || f.Layer == 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
+        foreach (var f in w.Flakes)
+            if (f.Crystal > 0) Crystal(buf, bw, bh, f, w.Time, s);
+            else if (f.Clump || f.Layer == 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
         Fireworks(buf, bw, bh, w.Particles, s);
     }
 
@@ -2339,7 +2362,9 @@ static unsafe class Program
         if (paused) return;
 
         UpdateMouse();
-        WatchForChristmas(now: Now());
+        var today = Now();
+        WatchForChristmas(today);
+        world.Night = Darkness(today);
         world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
         // Windows doesn't always let us see the mouse button (it reads as "up" then), so dragging never relies on
         // this. It is only used to notice clicks that go to a window behind a tree. Bit 0 = clicked since last time.
@@ -2369,6 +2394,14 @@ static unsafe class Program
     {
         var day = new DateTime(now.Year, 12, 25);
         return now < day ? day : day.AddYears(1);
+    }
+
+    /// 0 by day, 1 at night, with an hour and a half of dusk and dawn in between
+    static float Darkness(DateTime now)
+    {
+        float h = (float)now.TimeOfDay.TotalHours;
+        float x = Math.Clamp(h > 12 ? (h - 17) / 1.5f : (7.5f - h) / 1.5f, 0, 1);
+        return x * x * (3 - 2 * x);
     }
 
     /// Count down the last ten seconds of Christmas Eve. If the computer slept through midnight (or the snow was
