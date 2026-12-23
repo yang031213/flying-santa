@@ -1006,16 +1006,32 @@ sealed class SnowWorld
 
     // MARK: Shaking trees
 
-    /// A click that also goes to whatever is under the overlay: a tree there shakes off its snow,
-    /// without ever getting in the way of your windows
+    /// A click on a tree shakes off its snow. In front of a window the click also reaches that window,
+    /// so the trees never get in the way of your work
     public void Tap(float mx, float my)
     {
-        if (!TreesOn) return;
-        foreach (var tr in Trees)
+        var tr = TreeAt(mx, my);
+        if (tr != null) tr.Shake = 1;
+    }
+
+    XmasTree TreeAt(float mx, float my)
+    {
+        if (!TreesOn) return null;
+        for (int i = Trees.Count - 1; i >= 0; i--)      // the one drawn on top first
         {
+            var tr = Trees[i];
             float up = Ground.TopY - my, h = tr.Height;
-            if (up >= 0 && up <= h && MathF.Abs(mx - tr.X) <= tr.Half * (1 - up / h) + 5) tr.Shake = 1;
+            if (up >= 0 && up <= h && MathF.Abs(mx - tr.X) <= tr.Half * (1 - up / h) + 5) return tr;
         }
+        return null;
+    }
+
+    /// A tree with no window behind it: nothing there needs the click, so the overlay can simply take it
+    public bool TreeInTheOpen(float mx, float my)
+    {
+        if (TreeAt(mx, my) == null) return false;
+        foreach (var w in Order) if (w.Contains(mx, my)) return false;
+        return true;
     }
 
     void StepTrees(float dt)
@@ -1155,7 +1171,7 @@ sealed class SnowWorld
             return true;
         }
         var b = BallAt(mx, my);
-        if (b == null) return false;
+        if (b == null) { Tap(mx, my); return false; }
         // Anything stacked on top of the grabbed ball tumbles off
         for (var a = Above(b); a != null;)
         {
@@ -1808,6 +1824,15 @@ unsafe static class Render
         Drift(buf, bw, bh, ground, tr.X, 34 * tr.Size, 7 * tr.Size, s);
     }
 
+    /// Windows lets a click fall through wherever the overlay is fully see-through, like the gaps between Santa's
+    /// reindeer. While we want the click, make the spot around the mouse count as solid (too faint to see).
+    public static void Solid(uint* buf, int bw, int bh, int x, int y, int r)
+    {
+        for (int j = Math.Max(0, y - r); j <= Math.Min(bh - 1, y + r); j++)
+            for (int i = Math.Max(0, x - r); i <= Math.Min(bw - 1, x + r); i++)
+                if (buf[(long)j * bw + i] >> 24 == 0) buf[(long)j * bw + i] = 0x01000000;
+    }
+
     // A present: once landed it sits a little way into the snow, and sparkles now and then to invite a click
     public static void GiftBox(uint* buf, int bw, int bh, Gift g, float t, float s)
     {
@@ -1919,7 +1944,7 @@ static unsafe class Program
     const uint WS_CAPTION = 0x00C00000, GW_OWNER = 4;
     const uint WM_DESTROY = 0x2, WM_TIMER = 0x113, WM_DISPLAYCHANGE = 0x7E, WM_NULL = 0,
                WM_APP = 0x8000, WM_LBUTTONDOWN = 0x201, WM_LBUTTONUP = 0x202, WM_RBUTTONUP = 0x205,
-               WM_MOUSEACTIVATE = 0x21, WM_SETCURSOR = 0x20, WM_CAPTURECHANGED = 0x215;
+               WM_MOUSEMOVE = 0x200, MK_LBUTTON = 1, WM_MOUSEACTIVATE = 0x21, WM_SETCURSOR = 0x20, WM_CAPTURECHANGED = 0x215;
     const int MA_NOACTIVATE = 3, VK_LBUTTON = 1, IDC_ARROW = 32512, IDC_HAND = 32649;
     const uint MB_OK = 0, MB_ICONINFORMATION = 0x40, MB_SETFOREGROUND = 0x10000, MB_TOPMOST = 0x40000;
     const int TIMER_FRAME = 1, TIMER_GUIDE = 2;
@@ -1927,6 +1952,7 @@ static unsafe class Program
     const int SW_HIDE = 0, SW_SHOWNOACTIVATE = 4;
     const uint ULW_ALPHA = 2;
     const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
+    const uint GA_ROOT = 2;
     const uint NIM_ADD = 0, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
     const uint MF_STRING = 0, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
@@ -2007,6 +2033,8 @@ static unsafe class Program
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
     [DllImport("user32.dll")] static extern IntPtr CreateIconIndirect(ref ICONINFO info);
     [DllImport("user32.dll")] static extern IntPtr LoadCursorW(IntPtr inst, IntPtr name);
     [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
@@ -2142,6 +2170,10 @@ static unsafe class Program
                     if (world.MouseDown(mouseX, mouseY)) { dragging = true; SetCapture(overlay); }
                 }
                 return IntPtr.Zero;
+            case WM_MOUSEMOVE:
+                // Safety net: the button was released somewhere we didn't hear about
+                if (hWnd == overlay && dragging && ((uint)wParam.ToInt64() & MK_LBUTTON) == 0) EndDrag();
+                return IntPtr.Zero;
             case WM_LBUTTONUP:
                 if (hWnd == overlay) EndDrag();
                 else break;
@@ -2174,15 +2206,18 @@ static unsafe class Program
         if (paused) return;
 
         UpdateMouse();
-        // Safety net: if the button was released somewhere we didn't hear about, let go of the ball
-        if (dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) EndDrag();
         world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
-        bool pressed = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-        if (pressed && !wasPressed && !catching) world.Tap(mouseX, mouseY);
+        // Windows doesn't always let us see the mouse button (it reads as "up" then), so dragging never relies on
+        // this. It is only used to notice clicks that go to a window behind a tree. Bit 0 = clicked since last time.
+        int button = GetAsyncKeyState(VK_LBUTTON);
+        bool pressed = (button & 0x8000) != 0;
+        if ((pressed && !wasPressed || (button & 1) != 0) && !catching) world.Tap(mouseX, mouseY);
         wasPressed = pressed;
         // Don't step in while you are dragging or selecting something in another window
-        SetCatching(world.WantsMouse(mouseX, mouseY) && (catching || !pressed));
+        bool wants = world.WantsMouse(mouseX, mouseY) || world.TreeInTheOpen(mouseX, mouseY) && OverDesktop();
+        SetCatching(wants && (catching || !pressed));
         Render.World((uint*)bits, bw, bh, world, scale);
+        if (catching) Render.Solid((uint*)bits, bw, bh, (int)(mouseX * scale), (int)(mouseY * scale), (int)(12 * scale));
 
         var dst = new POINT();
         var src = new POINT();
@@ -2198,6 +2233,20 @@ static unsafe class Program
         GetCursorPos(out POINT pt);
         mouseX = pt.X / scale;
         mouseY = pt.Y / scale;
+    }
+
+    /// Nothing but the desktop under the mouse (no menu, tool window, …)? Then a tree there may take the click.
+    static bool OverDesktop()
+    {
+        GetCursorPos(out POINT pt);
+        IntPtr h = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        if (h == overlay) return true;                  // we are taking clicks here already, nothing is above us
+        clsName.Clear();
+        GetClassNameW(h, clsName, clsName.Capacity);
+        string cls = clsName.ToString();
+        if (cls == "Progman" || cls == "WorkerW") return true;
+        // Wallpaper and desktop-organizer apps put their own window over the whole desktop
+        return GetWindowRect(h, out RECT rc) && rc.Left <= 0 && rc.Top <= 0 && rc.Right >= bw && rc.Bottom >= bh - 100;
     }
 
     static void EndDrag()
