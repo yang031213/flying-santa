@@ -8,7 +8,7 @@
 //
 // Run:     dotnet run -c Release
 // Build:   dotnet publish -c Release -r win-x64   (or win-arm64) --self-contained -p:PublishSingleFile=true
-// A ❄ icon appears in the system tray (bottom right): pause / snow amount / fairy lights / clear / how to play / quit.
+// A Santa hat appears in the system tray (bottom right): pause / snow amount / fairy lights / clear / how to play / quit.
 
 using System;
 using System.Collections.Generic;
@@ -60,7 +60,9 @@ static class Cfg
     public const int MaxSnowmen = 4;               // presents stop bringing snowmen when this many are standing
     public const float StrandPullSec = 2.4f;       // time it takes to pull a light string across the screen
     public const float StrandBulbs = 44;           // distance between the little lights on it
-    public const int MaxParticles = 520;           // firework sparks on screen at once
+    public const float ShowSec = 12;               // how long the fireworks go on at midnight on Christmas Eve
+    public const float GreetingSec = 20;           // … and how long the greeting stays up
+    public const int MaxParticles = 640;           // firework sparks on screen at once
 }
 
 // Three depth layers: far = small, faint, slow; near = big, bright, fast
@@ -350,6 +352,10 @@ sealed class SnowWorld
     public bool LightsOn;
     public bool StrandsOn;            // the plain light strings across the whole screen
     public float StrandsUp;           // seconds since they were switched on
+    /// The moment Christmas begins: seconds since midnight (negative = counting down)
+    public float ShowTime;
+    public bool ShowOn;
+    float nextRocket;
     Snowball activeBall, dragBall;
     float dragTx, dragTy, dragOx, dragOy, dragVx, dragVy;
     float lastMx = float.NaN;
@@ -432,6 +438,7 @@ sealed class SnowWorld
         Gifts.Clear();
         Particles.Clear();
         later.Clear();
+        ShowOn = false;
         Trail.Clear();
         Hat = null;
         activeBall = dragBall = null;
@@ -554,6 +561,7 @@ sealed class SnowWorld
             if (t >= later[i].at) { var run = later[i].run; later.RemoveAt(i); run(); }
         StepParticles(dt);
         StrandsUp = StrandsOn ? StrandsUp + dt : 0;
+        StepShow(dt);
         UpdateLights();
     }
 
@@ -740,6 +748,32 @@ sealed class SnowWorld
         var dead = new List<long>();
         foreach (var id in Lights.Keys) if (!alive.Contains(id)) dead.Add(id);
         foreach (var id in dead) Lights.Remove(id);
+    }
+
+    // MARK: Christmas
+
+    /// Count down the last seconds, then celebrate
+    public void StartShow(float countdown)
+    {
+        ShowOn = true;
+        ShowTime = -countdown;
+        nextRocket = 0;
+    }
+
+    void StepShow(float dt)
+    {
+        if (!ShowOn) return;
+        ShowTime += dt;
+        if (ShowTime < 0) return;
+        if (ShowTime >= Cfg.GreetingSec) { ShowOn = false; return; }
+        if (ShowTime >= Cfg.ShowSec) return;
+        // all the trees shine, Santa waves and scatters presents, and rockets burst all over the sky
+        foreach (var tr in Trees) tr.Bright = 1;
+        waveUntil = MathF.Max(waveUntil, t + 0.2f);
+        nextGiftAt = MathF.Min(nextGiftAt, t + 0.8f);
+        if (ShowTime < nextRocket) return;
+        nextRocket = ShowTime + Rnd.F(0.12f, 0.28f);
+        SpawnFireworks(W * Rnd.F(0.06f, 0.94f), H * Rnd.F(0.12f, 0.62f), Rnd.F(1.4f, 2));
     }
 
     // MARK: Santa's flying sleigh
@@ -1069,7 +1103,7 @@ sealed class SnowWorld
     }
 
     /// A present bursts open into a small firework: a flash, a sphere of colored sparks and a few crackles
-    void SpawnFireworks(float x, float y)
+    void SpawnFireworks(float x, float y, float power = 1)
     {
         int ci = (int)Rnd.F(0, FireworkColors.Length);
         var (r, g, b) = FireworkColors[ci];
@@ -1078,16 +1112,16 @@ sealed class SnowWorld
         // main sphere
         for (int k = 0; k < 46; k++)
         {
-            float a = Rnd.F(0, 6.283f), sp = Rnd.F(50, 240);
+            float a = Rnd.F(0, 6.283f), sp = Rnd.F(50, 240) * power;
             bool trail = k % 3 == 0;
             var (sr, sg, sb) = Rnd.F(0, 1) < 0.8f ? (r, g, b) : (1f, 0.95f, 0.8f);
-            Spark(x, y, MathF.Cos(a) * sp, MathF.Sin(a) * sp - 36, Rnd.F(0.9f, 1.6f), Rnd.F(2.4f, 4.2f), sr, sg, sb, trail);
+            Spark(x, y, MathF.Cos(a) * sp, MathF.Sin(a) * sp - 36, Rnd.F(0.9f, 1.6f) * MathF.Sqrt(power), Rnd.F(2.4f, 4.2f) * power, sr, sg, sb, trail);
         }
         // a handful of fast golden crackles
         for (int k = 0; k < 12; k++)
         {
-            float a = Rnd.F(0, 6.283f), sp = Rnd.F(220, 330);
-            Spark(x, y, MathF.Cos(a) * sp, MathF.Sin(a) * sp - 30, Rnd.F(0.45f, 0.75f), 2.0f, 1f, 0.88f, 0.45f, true);
+            float a = Rnd.F(0, 6.283f), sp = Rnd.F(220, 330) * power;
+            Spark(x, y, MathF.Cos(a) * sp, MathF.Sin(a) * sp - 30, Rnd.F(0.45f, 0.75f) * power, 2.0f * power, 1f, 0.88f, 0.45f, true);
         }
     }
 
@@ -1468,8 +1502,9 @@ sealed class SnowWorld
             if (!Piles.TryGetValue(w.Id, out var p) || p == ignore) continue;
             int c = p.Col(x);
             if (c < 0 || p.Occ[c]) continue;
-            float s = p.Surface(c);
-            if (top <= s && bottom > s) return p;
+            // It was above the edge a moment ago and is in the snow now. (Not "above the snow": the snow may have
+            // grown past it in between, and it would fall straight through the window.)
+            if (top <= p.TopY && bottom > p.Surface(c)) return p;
         }
         int g = Ground.Col(x);
         if (g >= 0 && bottom > Ground.Surface(g)) return Ground;
@@ -1805,6 +1840,40 @@ unsafe static class Render
         }
     }
 
+    /// The big number while counting down, then the greeting: written in the same warm lights as the strings
+    static void Show(uint* buf, int bw, int bh, SnowWorld w, float s)
+    {
+        if (w.ShowTime < 0)
+        {
+            float left = -w.ShowTime, n = MathF.Ceiling(left), gone = n - left;      // each number fades out gently
+            LightWriting(buf, bw, bh, ((int)n).ToString(), w, s, 170, 1, MathF.Min(1, (1 - gone) * 2.5f) * MathF.Min(1, gone * 8));
+        }
+        else
+        {
+            float fade = Math.Clamp((Cfg.GreetingSec - w.ShowTime) / 3, 0, 1);
+            LightWriting(buf, bw, bh, Lang.Chinese ? "圣诞快乐" : "MERRY CHRISTMAS", w, s, 150, w.ShowTime / 1.6f, fade);
+        }
+    }
+
+    static void LightWriting(uint* buf, int bw, int bh, string text, SnowWorld w, float s, float size, float reveal, float alpha)
+    {
+        var lt = LightText.Of(text);
+        size = MathF.Min(size, MathF.Min(w.H * 0.24f, w.W * 0.84f / lt.Width * 100));
+        float u = size / 100 * s, left = (w.W * s - lt.Width * u) / 2, top = w.H * 0.24f * s, end = lt.Width * reveal;
+        foreach (var (x0, y0, x1, y1) in lt.Wires)
+            if (MathF.Max(x0, x1) <= end)
+                Line(buf, bw, bh, left + x0 * u, top + y0 * u, left + x1 * u, top + y1 * u, 1.1f * s, 0.16f, 0.18f, 0.17f, 0.45f * alpha);
+        float dot = MathF.Max(1.5f, size * 0.017f) * s;
+        for (int k = 0; k < lt.Bulbs.Count; k++)
+        {
+            var (x, y) = lt.Bulbs[k];
+            if (x > end) continue;
+            float a = alpha * (0.82f + 0.18f * MathF.Sin(w.Time * 1.6f + k * 2.4f));
+            Glow(buf, bw, bh, left + x * u, top + y * u, dot * 3.5f, 0.46f * a, 1f, 0.70f, 0.30f);
+            Circle(buf, bw, bh, left + x * u, top + y * u, dot, 1f, 0.88f, 0.60f, a);
+        }
+    }
+
     // --- illustrated sprites (see Sprites.cs and art/sprites.html)
     public const int TreeLooks = 6, GiftWraps = 5;
     const int SantaFrames = 24;
@@ -1841,6 +1910,7 @@ unsafe static class Render
         for (int px = px0; px <= px1; px++)
         {
             float lx = (px + 0.5f) / s, u = (lx - p.MinX) / Cfg.ColW - 0.5f, e = (lx - x) / halfW;
+            if (lx < p.MinX || lx > p.MinX + p.Width) continue;      // never past the edge of a window
             int c = (int)MathF.Floor(u);
             int ca = Math.Clamp(c, 0, p.Count - 1), cb = Math.Clamp(c + 1, 0, p.Count - 1);
             if (p.Occ[u - c < 0.5f ? ca : cb]) continue;
@@ -1938,6 +2008,7 @@ unsafe static class Render
         if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s);
         foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
         if (w.StrandsOn) LightStrands(buf, bw, bh, w, s);
+        if (w.ShowOn) Show(buf, bw, bh, w, s);
         // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
         drawOrder.Clear();
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
@@ -1958,29 +2029,36 @@ unsafe static class Render
         Fireworks(buf, bw, bh, w.Particles, s);
     }
 
-    // 32×32 tray icon: white six-armed snowflake on a blue circle (straight alpha, as icons expect)
+    static readonly SpriteSheet iconArt = new("icon.png", 1, 256, 256, 0, 0);
+
+    /// Santa's hat for the system tray. Icons want plain colors, not colors multiplied by their opacity.
     public static void TrayIcon(uint* buf, int n)
     {
-        float c = n / 2f;
-        for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++)
-            {
-                float px = x + 0.5f - c, py = y + 0.5f - c;
-                float r = MathF.Sqrt(px * px + py * py);
-                float bgA = Math.Clamp(c - 0.5f - r, 0, 1);
-                float dist = 99;
-                for (int k = 0; k < 6; k++)
-                {
-                    float ang = k * MathF.PI / 3, ex = MathF.Cos(ang), ey = MathF.Sin(ang);
-                    float tt = Math.Clamp(px * ex + py * ey, 0, c * 0.72f);
-                    float qx = px - ex * tt, qy = py - ey * tt;
-                    dist = MathF.Min(dist, MathF.Sqrt(qx * qx + qy * qy));
-                }
-                float flake = Math.Clamp(1.7f - dist, 0, 1) * bgA;
-                float rr = 0.25f + 0.75f * flake, gg = 0.47f + 0.53f * flake, bb = 0.85f + 0.15f * flake;
-                uint a = (uint)(bgA * 255);
-                buf[y * n + x] = (a << 24) | ((uint)(rr * 255) << 16) | ((uint)(gg * 255) << 8) | (uint)(bb * 255);
-            }
+        iconArt.Draw(buf, n, n, 0, 0, 0, n / 256f * SpriteSheet.ArtScale, still: true);
+        for (int i = 0; i < n * n; i++)
+        {
+            uint p = buf[i], a = p >> 24;
+            if (a == 0) continue;
+            uint Plain(int shift) => Math.Min(255, ((p >> shift & 255) * 255 + a / 2) / a);
+            buf[i] = a << 24 | Plain(16) << 16 | Plain(8) << 8 | Plain(0);
+        }
+    }
+}
+
+// MARK: - Language (Chinese or English: the menu, the tips and the greeting)
+
+static class Lang
+{
+    public static bool Chinese;
+    public static string T(string en, string zh) => Chinese ? zh : en;
+
+    /// The line on top of the menu
+    public static string UntilChristmas(DateTime now)
+    {
+        if (now.Month == 12 && now.Day == 25) return T("Merry Christmas! 🎄", "圣诞快乐！🎄");
+        var left = Program.NextChristmas(now) - now;
+        return left.TotalDays >= 1 ? T($"🎄 {left.Days} d {left.Hours} h until Christmas", $"🎄 离圣诞还有 {left.Days} 天 {left.Hours} 小时")
+                                   : T($"🎄 {left.Hours} h {left.Minutes} min until Christmas", $"🎄 离圣诞还有 {left.Hours} 小时 {left.Minutes} 分钟");
     }
 }
 
@@ -2005,11 +2083,11 @@ static unsafe class Program
     const uint ULW_ALPHA = 2;
     const int DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAKED = 14;
     const uint GA_ROOT = 2;
-    const uint NIM_ADD = 0, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
-    const uint MF_STRING = 0, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
+    const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
+    const uint MF_STRING = 0, MF_GRAYED = 1, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
     const int CMD_PAUSE = 1, CMD_CLEAR = 2, CMD_QUIT = 3, CMD_LIGHTS = 4, CMD_GUIDE = 5,
-              CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8,
+              CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8, CMD_SHOW = 9, CMD_LANGUAGE = 13,
               CMD_LIGHT = 10, CMD_MEDIUM = 11, CMD_HEAVY = 12;
 
     // --- structs
@@ -2098,6 +2176,7 @@ static unsafe class Program
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern bool Shell_NotifyIconW(uint msg, ref NOTIFYICONDATAW data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll")] static extern ushort GetUserDefaultUILanguage();
     [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtrW(IntPtr hWnd, int index, IntPtr value);
     [DllImport("user32.dll")] static extern IntPtr SetCapture(IntPtr hWnd);
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -2160,6 +2239,7 @@ static unsafe class Program
         arrowCursor = LoadCursorW(IntPtr.Zero, (IntPtr)IDC_ARROW);
         CreateSurface();
         LoadSettings();
+        Lang.Chinese = Setting("chinese", (GetUserDefaultUILanguage() & 0x3FF) == 4);   // the language Windows itself uses
         world = new SnowWorld(bw / scale, bh / scale)
         {
             LightsOn = Setting("fairyLights"),     // lights are off by default
@@ -2259,6 +2339,7 @@ static unsafe class Program
         if (paused) return;
 
         UpdateMouse();
+        WatchForChristmas(now: Now());
         world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
         // Windows doesn't always let us see the mouse button (it reads as "up" then), so dragging never relies on
         // this. It is only used to notice clicks that go to a window behind a tree. Bit 0 = clicked since last time.
@@ -2277,6 +2358,31 @@ static unsafe class Program
         var size = new SIZE { cx = bw, cy = bh };
         var blend = new BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };   // AC_SRC_ALPHA
         UpdateLayeredWindow(overlay, screenDC, ref dst, ref size, memDC, ref src, 0, ref blend, ULW_ALPHA);
+    }
+
+    // MARK: Christmas
+
+    static Func<DateTime> Now = () => DateTime.Now;
+    static DateTime lastLook;
+
+    public static DateTime NextChristmas(DateTime now)
+    {
+        var day = new DateTime(now.Year, 12, 25);
+        return now < day ? day : day.AddYears(1);
+    }
+
+    /// Count down the last ten seconds of Christmas Eve. If the computer slept through midnight (or the snow was
+    /// paused), the celebration still starts within the next ten minutes, once.
+    static void WatchForChristmas(DateTime now)
+    {
+        double left = (NextChristmas(now) - now).TotalSeconds, since = (now - new DateTime(now.Year, 12, 25)).TotalSeconds;
+        if (left <= 10)
+        {
+            if (!world.ShowOn || world.ShowTime >= 0) world.StartShow((float)left);
+            world.ShowTime = -(float)left;              // stay in step with the clock, however slow the frames are
+        }
+        else if (since >= 0 && since < 600 && !world.ShowOn && lastLook != default && lastLook < now.AddSeconds(-since)) world.StartShow(0);
+        lastLook = now;
     }
 
     // MARK: Mouse
@@ -2356,7 +2462,7 @@ static unsafe class Program
     /// A small how-to-play note: the app has no window, so this is where people learn the tricks
     static void ShowGuide()
     {
-        const string text =
+        string text = Lang.T(
             "It's snowing on your desktop! Here's what you can do:\n\n" +
             "•  Roll a snowball: slide your mouse sideways over snow\n" +
             "•  Push it: roll one snowball into another\n" +
@@ -2368,9 +2474,24 @@ static unsafe class Program
             "•  Presents land on your windows too; drag the window to shake them off\n" +
             "•  Click a tree to shake off its snow 🎄\n" +
             "•  Throw a snowball at Santa and see what happens…\n" +
-            "•  Hang fairy lights on your windows or across the whole screen: tray icon → Fairy lights\n\n" +
-            "Find everything under the ❄ icon in the system tray (bottom right; click ^ if you don't see it).";
-        MessageBoxW(IntPtr.Zero, text, "Welcome to WinterIsComing ❄", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
+            "•  Hang fairy lights on your windows or across the whole screen: tray icon → Fairy lights\n" +
+            "•  Leave it running on Christmas Eve: something happens at midnight 🎆\n\n" +
+            "Find everything under the Santa hat in the system tray (bottom right; click ^ if you don't see it).",
+            "桌面下雪啦！你可以这样玩：\n\n" +
+            "•  滚雪球：鼠标在雪上左右滑\n" +
+            "•  推雪球：用一个雪球去撞另一个\n" +
+            "•  搬雪球：按住左键拖着走\n" +
+            "•  堆雪人：三个雪球叠起来\n" +
+            "•  抖雪：拖动窗口，上面的雪会飞下来\n" +
+            "•  圣诞老人会满屏飞：鼠标在他身上停一下，就能拖着他走，还能把他甩出去 🎅\n" +
+            "•  他会丢礼物：点开看看，里面有四种惊喜 🎁\n" +
+            "•  礼物也会落在窗口上，拖动窗口就能抖下来\n" +
+            "•  点一下圣诞树，抖掉树上的雪 🎄\n" +
+            "•  拿雪球砸圣诞老人，看看会怎样……\n" +
+            "•  挂灯串：可以挂在窗口上，也可以横跨整个屏幕，在托盘菜单里打开\n" +
+            "•  平安夜让它一直开着，零点有惊喜 🎆\n\n" +
+            "所有开关都在屏幕右下角的圣诞帽图标里（没看到就点一下 ^）。");
+        MessageBoxW(IntPtr.Zero, text, Lang.T("Welcome to WinterIsComing ❄", "欢迎来到 WinterIsComing ❄"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
     }
 
     // MARK: Windows on screen
@@ -2451,25 +2572,29 @@ static unsafe class Program
     {
         cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
         hWnd = tray, uID = 1, uCallbackMessage = WM_TRAY, hIcon = trayIcon,
-        szTip = "WinterIsComing ❄", szInfo = "", szInfoTitle = "",
+        szTip = Lang.T("WinterIsComing ❄", "桌面下雪 ❄"), szInfo = "", szInfoTitle = "",
     };
 
     static void ShowMenu()
     {
         IntPtr menu = CreatePopupMenu(), amount = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PAUSE, paused ? "Resume snow" : "Pause snow");
-        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 120 ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHT, "Light");
-        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 260 ? MF_CHECKED : 0), (UIntPtr)CMD_MEDIUM, "Medium");
-        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 500 ? MF_CHECKED : 0), (UIntPtr)CMD_HEAVY, "Heavy");
-        AppendMenuW(menu, MF_POPUP, (UIntPtr)(ulong)amount.ToInt64(), "Snow amount");
-        AppendMenuW(menu, MF_STRING | (world.LightsOn ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHTS, "Fairy lights on windows ✨");
-        AppendMenuW(menu, MF_STRING | (world.StrandsOn ? MF_CHECKED : 0), (UIntPtr)CMD_STRANDS, "Fairy lights across the screen ✨");
-        AppendMenuW(menu, MF_STRING | (world.SleighOn ? MF_CHECKED : 0), (UIntPtr)CMD_SANTA, "Flying Santa 🎅");
-        AppendMenuW(menu, MF_STRING | (world.TreesOn ? MF_CHECKED : 0), (UIntPtr)CMD_TREES, "Christmas trees 🎄");
-        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CLEAR, "Clear snow");
-        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_GUIDE, "How to play");
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, Lang.UntilChristmas(Now()));
         AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
-        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_QUIT, "Quit");
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PAUSE, paused ? Lang.T("Resume snow", "继续下雪") : Lang.T("Pause snow", "暂停下雪"));
+        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 120 ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHT, Lang.T("Light", "小雪"));
+        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 260 ? MF_CHECKED : 0), (UIntPtr)CMD_MEDIUM, Lang.T("Medium", "中雪"));
+        AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 500 ? MF_CHECKED : 0), (UIntPtr)CMD_HEAVY, Lang.T("Heavy", "大雪"));
+        AppendMenuW(menu, MF_POPUP, (UIntPtr)(ulong)amount.ToInt64(), Lang.T("Snow amount", "雪量"));
+        AppendMenuW(menu, MF_STRING | (world.LightsOn ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHTS, Lang.T("Fairy lights on windows ✨", "窗口灯串 ✨"));
+        AppendMenuW(menu, MF_STRING | (world.StrandsOn ? MF_CHECKED : 0), (UIntPtr)CMD_STRANDS, Lang.T("Fairy lights across the screen ✨", "全屏灯串 ✨"));
+        AppendMenuW(menu, MF_STRING | (world.SleighOn ? MF_CHECKED : 0), (UIntPtr)CMD_SANTA, Lang.T("Flying Santa 🎅", "圣诞老人 🎅"));
+        AppendMenuW(menu, MF_STRING | (world.TreesOn ? MF_CHECKED : 0), (UIntPtr)CMD_TREES, Lang.T("Christmas trees 🎄", "圣诞树 🎄"));
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_SHOW, Lang.T("Preview the midnight show 🎆", "预览零点烟花 🎆"));
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CLEAR, Lang.T("Clear snow", "清空积雪"));
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_GUIDE, Lang.T("How to play", "玩法说明"));
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_LANGUAGE, Lang.T("中文", "English"));
+        AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
+        AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_QUIT, Lang.T("Quit", "退出"));
 
         GetCursorPos(out POINT pt);
         SetForegroundWindow(tray);   // so the menu closes when you click elsewhere
@@ -2499,6 +2624,17 @@ static unsafe class Program
             case CMD_TREES:
                 world.TreesOn = !world.TreesOn;
                 SaveSetting("trees", world.TreesOn);
+                break;
+            case CMD_SHOW:
+                if (paused) { paused = false; ShowWindow(overlay, SW_SHOWNOACTIVATE); }
+                world.StartShow(5);
+                break;
+            case CMD_LANGUAGE:
+                Lang.Chinese = !Lang.Chinese;
+                SaveSetting("chinese", Lang.Chinese);
+                var tip = TrayData();
+                tip.uFlags = NIF_TIP;
+                Shell_NotifyIconW(NIM_MODIFY, ref tip);
                 break;
             case CMD_GUIDE: ShowGuide(); break;
             case CMD_LIGHT: Cfg.TargetFlakes = 120; break;

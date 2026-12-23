@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Source of the sprite sheets next to this file (santa*.png, trees.png, gifts.png, hat.png).
+<!-- Source of the sprite sheets next to this file (santa*.png, trees.png, gifts.png, hat.png, icon.png).
      Everything is drawn here with canvas paths. Open it in a browser to see the sheets; change a
      color or a shape, then right-click each sheet and save it over the matching PNG.
      The cell sizes and anchors at the bottom must match windows/Sprites.cs. -->
 <html lang="en"><head><meta charset="utf-8"><title>Flying Santa sprites</title>
 <style>body{margin:16px;background:#6E93B8;color:#fff;font:14px system-ui}canvas{display:block;margin:8px 0 24px}</style></head><body>
-santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>hat.png<canvas id="hat"></canvas>santa-wave.png<canvas id="santa-wave"></canvas>santa-oops.png<canvas id="santa-oops"></canvas>
+santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>hat.png<canvas id="hat"></canvas>icon.png<canvas id="icon"></canvas>santa-wave.png<canvas id="santa-wave"></canvas>santa-oops.png<canvas id="santa-oops"></canvas>
 <script>
 const TAU=Math.PI*2;
 const lg=(c,x0,y0,x1,y1,...s)=>{const g=c.createLinearGradient(x0,y0,x1,y1);s.forEach((v,i)=>g.addColorStop(i/(s.length-1),v));return g};
@@ -86,7 +86,12 @@ function newGift(c,w,k){const[a,b,r,pat]=WRAP[k],h=w*.8,L=w/2;c.save();
  F(c,'M0,0 C-6,-2 -11,3 -15,8 L-9,8 L-7,12 C-4,7 -1,4 0,0Z',r);F(c,'M0,0 C6,-2 11,3 15,8 L9,8 L7,12 C4,7 1,4 0,0Z',r);
  F(c,'M0,0 C-5,-13 -19,-16 -19,-7 C-19,0 -8,2 0,0Z',r);F(c,'M0,0 C5,-13 19,-16 19,-7 C19,0 8,2 0,0Z',r);F(c,'M-4,-2 C-7,-8 -14,-10 -14,-6.4 C-14,-3 -9,-1.4 -4,-2Z','rgba(60,10,30,.22)');F(c,'M4,-2 C7,-8 14,-10 14,-6.4 C14,-3 9,-1.4 4,-2Z','rgba(60,10,30,.22)');E(c,0,-1,4,3.6,r);E(c,-1,-2,1.5,1.1,'rgba(255,255,255,.6)');
  c.restore();}
-
+// The app and tray icon: Santa's hat, filling a 256 x 256 square and readable at 16 px
+function hatIcon(c){
+ F(c,'M34,178 C38,104 78,30 142,26 C196,24 228,66 230,122 L190,128 C186,104 176,92 164,90 C184,120 198,146 204,178Z',lg(c,40,30,210,180,'#F0545A','#DB3B42','#B3242F'));
+ F(c,'M164,90 C184,120 198,146 204,178 L160,178 C164,146 160,116 146,92 C152,88 158,88 164,90Z','rgba(110,10,30,.28)');
+ E(c,212,134,30,30,'#FFFDF8');E(c,219,143,19,17,'#DFE6F2');E(c,205,125,14,13,'#FFFFFF');
+ c.fillStyle='#FFFDF8';c.beginPath();c.roundRect(14,164,212,58,29);c.fill();c.fillStyle='#DFE6F2';c.beginPath();c.roundRect(30,198,182,16,8);c.fill()}
 
 /* ---------- sheets ---------- */
 function sheet(id,cols,rows,cw,ch,draw){const cv=document.getElementById(id);cv.width=cols*cw;cv.height=rows*ch;const c=cv.getContext('2d');
@@ -100,4 +105,7 @@ sheet('hat',1,1,96,64,()=>sticker(c=>{c.translate(48,32);c.scale(SZ,SZ);c.transl
 sheet('trees',6,1,280,420,i=>sticker(c=>{c.translate(140,412);c.scale(2,2);treeStatic(c,i%3,i<3?1:2)},280,420,1,1.8));
 // 5 wrapping papers; anchor = bottom of the box
 sheet('gifts',5,1,84,84,i=>{const a=document.createElement('canvas');a.width=a.height=84;const c=a.getContext('2d');c.translate(42,76);newGift(c,56,i);return a});
+// one 256 px icon with a dark rim, so the white brim shows on light taskbars too; app.ico holds the same picture
+sheet('icon',1,1,256,256,()=>{const a=document.createElement('canvas');a.width=a.height=256;const c=a.getContext('2d');c.translate(5,4);c.scale(.96,.96);hatIcon(c);
+ const m=document.createElement('canvas');m.width=m.height=256;const k=m.getContext('2d');for(let i=0;i<32;i++)k.drawImage(a,Math.cos(i/32*TAU)*7,Math.sin(i/32*TAU)*7);k.globalCompositeOperation='source-in';k.fillStyle='#6E1C2A';k.fillRect(0,0,256,256);k.globalCompositeOperation='source-over';k.drawImage(a,0,0);return m});
 </script></body></html>
