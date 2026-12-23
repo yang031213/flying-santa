@@ -2,8 +2,8 @@
 // Snow piles up on top of windows and on the taskbar, and flies off when you drag a window.
 // Roll snowballs by sliding the mouse over the snow, push them, carry them, stack three into a snowman,
 // hang fairy lights on your windows, and watch Santa fly his sleigh across the whole sky:
-// he flies by himself (grab him with a click to drag him), drops presents now and then,
-// and a clicked present bursts into fireworks over the decorated trees.
+// he flies by himself (grab him, throw him, hit him with a snowball), drops presents with four different
+// surprises inside, and the decorated trees shake off their snow when you click them.
 // Pure Win32 + a tiny software renderer: no WinForms, no extra packages.
 //
 // Run:     dotnet run -c Release
@@ -45,16 +45,19 @@ static class Cfg
     public const float LightInset = 14;            // keep clear of the window's rounded corners
     public const float BulbGlow = 19;              // size of a bulb's soft glow
     public const float BulbCore = 5.5f;            // size of a bulb's bright center
-    public const float SantaSpeedMin = 105;        // cruising speed of the flying sleigh (px/s)
-    public const float SantaSpeedMax = 185;
+    public const float SantaCrossSec = 9;          // seconds Santa takes to fly across the screen
+    public const float SantaTurn = 1.7f;           // how quickly the sleigh curves toward its next waypoint
     public const float SantaHalfW = 78;            // size of the sleigh picture around its position
     public const float SantaH = 78;
-    public const float SantaTurn = 1.05f;          // how quickly the sleigh curves toward its next waypoint
+    public const float SantaGrabDelay = 0.3f;      // rest the mouse on Santa this long to grab him; quicker clicks pass through
+    public const float HatOffSec = 5;              // how long he flies without his hat after a snowball hit
     public const float GiftEveryMin = 2.2f;        // seconds between presents dropped in flight
     public const float GiftEveryMax = 5.5f;
     public const float GiftFallDrag = 420;         // presents fall gently, dragging against the air
     public const float GiftFallMax = 240;          // terminal falling speed
-    public const int MaxGifts = 10;                // oldest presents on the ground vanish first
+    public const int MaxGifts = 14;                // oldest presents on the ground vanish first
+    public const float SurpriseGlowSec = 5;        // how long the trees shine after a "lights" present
+    public const int MaxSnowmen = 4;               // presents stop bringing snowmen when this many are standing
     public const int MaxParticles = 520;           // firework sparks on screen at once
 }
 
@@ -162,6 +165,7 @@ sealed class Snowball
 {
     public float X, Y, R = Cfg.BallStartRadius;   // center (y down) and radius
     public float Vx, Vy, Rot;
+    public float GrowTo;           // > R while a snowman from a present is popping up
     public Pile Pile;              // the surface it rests on (null while falling, dragged or stacked)
     public Snowball Below;         // the ball it is stacked on (snowman), if any
     public bool Falling, Dragging, Hidden;
@@ -197,6 +201,9 @@ sealed class XmasTree
     public float X, Size;
     public int Look;                  // which of the tree pictures (shape + bauble colors)
     public int Seed;
+    public float Shake, Bright;       // 1 → 0 after a click / when a present lights all the trees
+    public float Half => 54 * Render.TreeShape(Look).w * Size * Render.TreeUnit;     // half its width at the bottom
+    public float Height => 168 * Render.TreeShape(Look).h * Size * Render.TreeUnit;
 }
 
 // MARK: - Presents Santa drops while flying
@@ -205,8 +212,20 @@ sealed class Gift
 {
     public float X, Y, Vx, Vy, Size = 26;
     public int Wrap;                  // which wrapping paper (0 … Render.GiftWraps - 1)
-    public bool Landed;
+    public Pile On;                   // the snow it rests on: the ground or a window top (null while falling)
+    public bool Landed => On != null;
+    public bool Hidden;               // behind a window in front
+    public Pile Ignore;               // just shaken off this window: don't land right back on it
+    public float IgnoreUntil;
     public float Phase = Rnd.F(0, 6.28f);
+}
+
+// MARK: - Santa's hat, after a snowball knocked it off
+
+sealed class FlyingHat
+{
+    public float X, Y, Vx, Vy, Angle, Spin;
+    public bool Landed;
 }
 
 // MARK: - Firework sparks (a present bursting open)
@@ -336,12 +355,20 @@ sealed class SnowWorld
     public bool TreesOn = true, SleighOn = true;
     public float SleighX, SleighY, SleighVx, SleighVy;
     public int SleighDir = 1;
-    float sleighTgtX, sleighTgtY, sleighTgtAt, sleighSpd = 140;
+    public float SleighAngle;                 // nose up / down while climbing or diving, plus tumbling and wobbling
+    public int SantaPose;                     // 0 driving, 1 waving, 2 hat knocked off
+    public FlyingHat Hat;
+    public readonly Queue<(float x, float y, float at)> Trail = new();   // golden dust behind the sleigh
+    readonly List<(float x, float y)> route = new();                     // waypoints of the current pass over the screen
+    int band, passDir = 1;                    // flying height of the last pass (0 high … 2 low) and its direction
+    float sleighSpd = 180, tilt, tumble, wobble, waveUntil, hatBackAt, santaHover, trailAt;
     bool sleighDrag;                          // the user is holding the sleigh with the mouse
     float sDragOx, sDragOy, sDragVx, sDragVy;
     public readonly List<Gift> Gifts = new();
     public readonly List<Particle> Particles = new();
     float nextGiftAt = 2;
+    readonly List<int> surprises = new();     // shuffled, so every kind of present comes up equally often
+    readonly List<(float at, Action run)> later = new();
 
     public SnowWorld(float w, float h)
     {
@@ -349,7 +376,7 @@ sealed class SnowWorld
         ResetGround(h, false);
         SleighX = w * 0.5f;
         SleighY = h * 0.30f;
-        PickTarget();
+        PlanPass();
         nextGiftAt = Rnd.F(1.5f, 3f);
         BuildTrees();
         for (int i = 0; i < Cfg.TargetFlakes; i++) SpawnFlake(Rnd.F(0, H));
@@ -361,7 +388,7 @@ sealed class SnowWorld
         ResetGround(h, false);
         SleighX = Math.Clamp(SleighX, 80, MathF.Max(80, W - 80));
         SleighY = Math.Clamp(SleighY, Cfg.SantaH, MathF.Max(Cfg.SantaH, H * 0.75f));
-        PickTarget();
+        PlanPass();
         BuildTrees();
     }
 
@@ -400,6 +427,9 @@ sealed class SnowWorld
         Balls.Clear();
         Gifts.Clear();
         Particles.Clear();
+        later.Clear();
+        Trail.Clear();
+        Hat = null;
         activeBall = dragBall = null;
         sleighDrag = false;
     }
@@ -442,11 +472,12 @@ sealed class SnowWorld
         f.Y = y ?? -Rnd.F(2, 30);
     }
 
-    void SpawnClump(float x, float y, float vx, float vy, long sourceId)
+    /// front = in front of all windows (snow off a tree or Santa); otherwise it lands on or vanishes behind them
+    void SpawnClump(float x, float y, float vx, float vy, long sourceId, bool front = false)
     {
         var f = Obtain();
         f.Clump = true;
-        f.InFront = false;
+        f.InFront = front;
         f.Layer = 2;
         f.Size = Rnd.F(2.5f, 5);
         f.Alpha = 0.95f;
@@ -463,6 +494,16 @@ sealed class SnowWorld
         float fy = Math.Clamp(vy * 0.4f, -500, 300);
         // Snowballs sitting on this surface get flung off too
         foreach (var b in Balls) if (b.Pile == p) b.Drop(fx + Rnd.F(-30, 30), fy - Rnd.F(20, 80));
+        // … and so do presents; for a moment they can't land back on it, so they really fall down
+        foreach (var g in Gifts)
+            if (g.On == p)
+            {
+                g.On = null;
+                g.Ignore = p;
+                g.IgnoreUntil = t + 0.6f;
+                g.Vx = fx * 0.6f + Rnd.F(-30, 30);
+                g.Vy = MathF.Max(fy * 0.5f, -120) - Rnd.F(40, 90);
+            }
         float total = p.Total;
         if (total > 0.5f)
         {
@@ -501,8 +542,12 @@ sealed class SnowWorld
         StepFlakes(dt);
         if (dragBall != null) StepDrag(dragBall, dt, mx, my); else UpdateRolling(mx, my);
         StepBalls(dt);
-        if (SleighOn) UpdateSanta(dt, mx, my);
+        if (SleighOn) UpdateSanta(dt, mx, my); else { Hat = null; Trail.Clear(); }
+        StepHat(dt);
         StepGifts(dt);
+        StepTrees(dt);
+        for (int i = later.Count - 1; i >= 0; i--)
+            if (t >= later[i].at) { var run = later[i].run; later.RemoveAt(i); run(); }
         StepParticles(dt);
         UpdateLights();
     }
@@ -694,40 +739,61 @@ sealed class SnowWorld
 
     // MARK: Santa's flying sleigh
 
-    /// Top of the ground snow at x, averaged over a few columns (presents rest on this)
-    float GroundY(float x)
+    /// Top of the snow at x, averaged over a few columns (presents rest on this)
+    static float SnowTop(Pile p, float x)
     {
-        int c = Ground.Col(x);
-        if (c < 0) return Ground.TopY;
+        int c = p.Col(x);
+        if (c < 0) return p.TopY;
         float sum = 0; int n = 0;
-        for (int i = Math.Max(0, c - 2); i <= Math.Min(Ground.Count - 1, c + 2); i++)
+        for (int i = Math.Max(0, c - 2); i <= Math.Min(p.Count - 1, c + 2); i++)
         {
-            if (Ground.Occ[i]) continue;
-            sum += Ground.H[i]; n++;
+            if (p.Occ[i]) continue;
+            sum += p.H[i]; n++;
         }
-        return Ground.TopY - (n > 0 ? sum / n : 0);
+        return p.TopY - (n > 0 ? sum / n : 0);
     }
 
-    /// Pick the next waypoint for the flight: somewhere over the screen, often on the far side
-    /// so Santa sweeps across the whole sky instead of jittering in one spot.
-    void PickTarget()
+    /// Plan one pass over the whole screen: two waypoints at different heights, then out on the far side.
+    /// The passes alternate between flying high, in the middle and low, so he really gets everywhere.
+    void PlanPass()
     {
-        if (Rnd.F(0, 1) < 0.6f && W > 500)
+        // Already flying over the screen (let go by the user)? Carry on in that direction.
+        bool inside = SleighX > 0 && SleighX < W;
+        passDir = inside && MathF.Abs(SleighVx) > 40 ? MathF.Sign(SleighVx) : SleighX < W * 0.5f ? 1 : -1;
+        band = (band + 1 + (int)Rnd.F(0, 2)) % 3;
+        route.Clear();
+        void Via(float across, float height)
         {
-            bool right = SleighX < W * 0.5f;
-            sleighTgtX = right ? Rnd.F(W * 0.55f, W - 90) : Rnd.F(90, W * 0.45f);
+            float x = passDir > 0 ? W * across : W * (1 - across);
+            float y = MathF.Max(Cfg.SantaH + 10, H * (height + Rnd.F(-0.04f, 0.04f)));
+            if ((x - SleighX) * passDir > 60) route.Add((x, y));
         }
-        else sleighTgtX = Rnd.F(90, MathF.Max(91, W - 90));
-        sleighTgtY = Rnd.F(Cfg.SantaH + 10, MathF.Max(Cfg.SantaH + 12, H * 0.62f));
-        sleighSpd = Rnd.F(Cfg.SantaSpeedMin, Cfg.SantaSpeedMax);
-        sleighTgtAt = t;
+        float Height(int b) => b % 3 == 0 ? 0.24f : b % 3 == 1 ? 0.44f : 0.68f;
+        Via(0.33f, Height(band));
+        Via(0.70f, Height(band + 1));
+        route.Add((passDir > 0 ? W + 260 : -260, MathF.Max(Cfg.SantaH + 10, H * Rnd.F(0.22f, 0.62f))));
+        sleighSpd = Math.Clamp(W / Cfg.SantaCrossSec, 120, 340) * Rnd.F(0.88f, 1.12f);
     }
 
-    /// The sleigh flies around the sky on its own: it steers toward a wandering waypoint,
-    /// and every so often a present tumbles out. Grab it with the mouse to drag it anywhere;
-    /// let go and it carries on flying.
+    /// The sleigh flies around on its own, pass after pass, and every so often a present tumbles out.
+    /// Rest the mouse on it to grab it and drag it anywhere; let go and it carries on flying.
     void UpdateSanta(float dt, float mx, float my)
     {
+        wobble = MathF.Max(0, wobble - dt);
+        SantaPose = t < hatBackAt ? 2 : t < waveUntil ? 1 : 0;
+        santaHover = !sleighDrag && SantaHit(mx, my) ? santaHover + dt : 0;
+        if (tumble > 0) tumble = MathF.Max(0, tumble - dt * 8);
+        float climb = Math.Clamp((sleighDrag ? sDragVy : SleighVy) / 700, -0.25f, 0.25f);
+        tilt += (climb - tilt) * (1 - MathF.Exp(-6 * dt));
+        SleighAngle = tilt - tumble + MathF.Sin(t * 16) * 0.2f * wobble;
+
+        while (Trail.Count > 0 && t - Trail.Peek().at > 1) Trail.Dequeue();
+        if (t >= trailAt)
+        {
+            Trail.Enqueue((SleighX - SleighDir * 68, SleighY - 12 + Rnd.F(-5, 5), t));
+            trailAt = t + 0.035f;
+        }
+
         if (sleighDrag)
         {
             // Held in the mouse's hand: follow the cursor, and remember how fast it is being swung
@@ -739,54 +805,49 @@ sealed class SnowWorld
                 sDragVy = sDragVy * 0.7f + (ty - SleighY) / dt * 0.3f;
             }
             SleighX = tx; SleighY = ty;
+            if (MathF.Abs(sDragVx) > 60) SleighDir = MathF.Sign(sDragVx);
             return;
         }
 
-        float dx = sleighTgtX - SleighX, dy = sleighTgtY - SleighY;
-        float dist = MathF.Sqrt(dx * dx + dy * dy);
-        if (dist < 70 || t - sleighTgtAt > 7) PickTarget();
+        if (route.Count == 0) PlanPass();
+        var (gx, gy) = route[0];
+        float dx = gx - SleighX, dy = gy - SleighY, dist = MathF.Max(1, MathF.Sqrt(dx * dx + dy * dy));
+        // The last waypoint is off the screen: turn around only once he is completely out of sight
+        bool outside = passDir > 0 ? SleighX > W + Cfg.SantaHalfW + 10 : SleighX < -Cfg.SantaHalfW - 10;
+        if (route.Count == 1 ? outside : dist < 60 || dx * passDir <= 0) route.RemoveAt(0);
 
-        float inv = dist > 1 ? 1 / dist : 0;
-        float desVx = dx * inv * sleighSpd;
-        float desVy = dy * inv * sleighSpd * 0.75f;   // a touch lazier vertically: long, level sweeps
         float k = 1 - MathF.Exp(-Cfg.SantaTurn * dt);
-        SleighVx += (desVx - SleighVx) * k;
-        SleighVy += (desVy - SleighVy) * k;
-
+        SleighVx += (dx / dist * sleighSpd - SleighVx) * k;
+        SleighVy += (dy / dist * sleighSpd * 0.9f - SleighVy) * k;   // a touch lazier vertically: long, level sweeps
         SleighX += SleighVx * dt;
         SleighY += SleighVy * dt;
-
-        // Stay over the screen: bounce softly off the edges
-        if (SleighX < Cfg.SantaHalfW) { SleighX = Cfg.SantaHalfW; SleighVx = MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
-        else if (SleighX > W - Cfg.SantaHalfW) { SleighX = W - Cfg.SantaHalfW; SleighVx = -MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
-        float skyBottom = MathF.Max(90, H * 0.80f);
+        // A hard throw can't push him off the top or bottom; he leaves the screen only at the sides
+        float low = MathF.Max(Cfg.SantaH, H * 0.85f);
         if (SleighY < Cfg.SantaH) { SleighY = Cfg.SantaH; SleighVy = MathF.Abs(SleighVy) * 0.5f; }
-        else if (SleighY > skyBottom) { SleighY = skyBottom; SleighVy = -MathF.Abs(SleighVy) * 0.5f; PickTarget(); }
+        else if (SleighY > low) { SleighY = low; SleighVy = -MathF.Abs(SleighVy) * 0.5f; }
 
         if (SleighVx > 16) SleighDir = 1;
         else if (SleighVx < -16) SleighDir = -1;
 
         // Presents tumble out of the sack now and then
-        if (t >= nextGiftAt)
+        if (t >= nextGiftAt && SleighX > 70 && SleighX < W - 70)
         {
-            DropGift();
+            DropGift(SleighVx * 0.35f + Rnd.F(-16, 16), 40);
             nextGiftAt = t + Rnd.F(Cfg.GiftEveryMin, Cfg.GiftEveryMax);
         }
     }
 
-    void DropGift()
+    void DropGift(float vx, float vy)
     {
-        var g = new Gift
+        Gifts.Add(new Gift
         {
             X = SleighX - SleighDir * 54 + Rnd.F(-4, 4),   // out of the sack at the back
             Y = SleighY - 26,
-            Vx = SleighVx * 0.35f + Rnd.F(-16, 16),
-            Vy = 40,
+            Vx = vx, Vy = vy,
             Size = 24 + 2 * (int)Rnd.F(0, 3),
             Wrap = (int)Rnd.F(0, Render.GiftWraps),
-        };
-        Gifts.Add(g);
-        // Too many presents on the ground: the oldest one quietly disappears
+        });
+        // Too many presents lying around: the oldest one quietly disappears
         while (Gifts.Count > Cfg.MaxGifts)
         {
             int i = Gifts.FindIndex(x => x.Landed);
@@ -795,32 +856,179 @@ sealed class SnowWorld
         }
     }
 
+    /// A thrown snowball hits the sleigh: off flies the hat, and a few presents tumble out
+    void HitSanta(Snowball b)
+    {
+        for (int k = 0; k < 16; k++)
+            SpawnClump(b.X + Rnd.F(-b.R, b.R), b.Y + Rnd.F(-b.R, b.R), b.Vx * 0.2f + Rnd.F(-150, 150), -Rnd.F(20, 220), BurstId, front: true);
+        wobble = 1;
+        SleighVx += Math.Clamp(b.Vx * 0.2f, -160, 160);
+        if (t < hatBackAt) return;                       // still looking for his hat
+        hatBackAt = t + Cfg.HatOffSec;
+        Hat = new FlyingHat
+        {
+            X = SleighX - SleighDir * 36, Y = SleighY - 60,
+            Vx = b.Vx * 0.25f - SleighDir * 60, Vy = -260, Spin = Rnd.F(5, 8) * (Rnd.F(0, 1) < 0.5f ? -1 : 1),
+        };
+        for (int k = 0; k < 4; k++) DropGift(Rnd.F(-170, 170), -Rnd.F(60, 200));
+    }
+
+    void StepHat(float dt)
+    {
+        if (Hat == null) return;
+        if (t >= hatBackAt)
+        {
+            // He conjures it back onto his head
+            foreach (var (x, y) in new[] { (Hat.X, Hat.Y), (SleighX - SleighDir * 36, SleighY - 56) })
+                for (int k = 0; k < 14; k++)
+                    Spark(x, y, Rnd.F(-90, 90), Rnd.F(-110, 40), Rnd.F(0.4f, 0.8f), Rnd.F(2, 3.4f), 1f, 0.88f, 0.45f, false);
+            Hat = null;
+            return;
+        }
+        if (Hat.Landed) return;
+        float bottom = Hat.Y + 8;
+        Hat.Vy = MathF.Min(Hat.Vy + 420 * dt, 190);
+        Hat.Vx *= MathF.Max(0, 1 - 0.8f * dt);
+        Hat.X = Math.Clamp(Hat.X + (Hat.Vx + MathF.Sin(t * 3) * 30) * dt, 24, MathF.Max(24, W - 24));
+        Hat.Y += Hat.Vy * dt;
+        Hat.Angle += Hat.Spin * dt;
+        Hat.Spin *= MathF.Max(0, 1 - 0.7f * dt);
+        var p = Hat.Vy > 0 ? LandingSurface(Hat.X, bottom, Hat.Y + 8) : null;
+        if (p == null) return;
+        Hat.Landed = true;
+        Hat.Y = SnowTop(p, Hat.X) - 6;
+        Hat.Angle = 0.12f;
+    }
+
     void StepGifts(float dt)
     {
         for (int i = Gifts.Count - 1; i >= 0; i--)
         {
             var g = Gifts[i];
-            if (!g.Landed)
-            {
-                g.Vy = MathF.Min(g.Vy + Cfg.GiftFallDrag * dt, Cfg.GiftFallMax);
-                g.Vx *= MathF.Max(0, 1 - 0.6f * dt);
-                g.X += (g.Vx + MathF.Sin(t * 2.1f + g.Phase) * 16) * dt;
-                g.Y += g.Vy * dt;
-                float surf = GroundY(g.X);
-                if (g.Y + g.Size * 0.5f >= surf)
-                {
-                    g.Landed = true;
-                    g.Y = surf - g.Size * 0.5f;
-                    // a little puff of powder where it lands
-                    for (int k = 0; k < 4; k++)
-                        SpawnClump(g.X + Rnd.F(-6, 6), surf - 2, Rnd.F(-40, 40), -Rnd.F(20, 70), GroundId);
-                }
-                else if (g.X < -40 || g.X > W + 40 || g.Y > H + 60) Gifts.RemoveAt(i);
-            }
-            else
+            if (g.On != null)
             {
                 // follow the snow level: it rises as snow piles up and sinks when it slides off
-                g.Y = GroundY(g.X) - g.Size * 0.5f;
+                int c = g.On.Col(g.X);
+                g.Hidden = c < 0 || g.On.Occ[c];
+                g.Y = SnowTop(g.On, g.X) - g.Size * 0.5f;
+                continue;
+            }
+            g.Hidden = false;
+            float bottom = g.Y + g.Size * 0.5f;
+            g.Vy = MathF.Min(g.Vy + Cfg.GiftFallDrag * dt, Cfg.GiftFallMax);
+            g.Vx *= MathF.Max(0, 1 - 0.6f * dt);
+            g.X += (g.Vx + MathF.Sin(t * 2.1f + g.Phase) * 16) * dt;
+            g.Y += g.Vy * dt;
+            if (g.X < 16) { g.X = 16; g.Vx = MathF.Abs(g.Vx) * 0.4f; }
+            else if (g.X > W - 16) { g.X = W - 16; g.Vx = -MathF.Abs(g.Vx) * 0.4f; }
+            var p = g.Vy > 0 ? LandingSurface(g.X, bottom, g.Y + g.Size * 0.5f, t < g.IgnoreUntil ? g.Ignore : null) : null;
+            if (p != null)
+            {
+                g.On = p;
+                g.Y = SnowTop(p, g.X) - g.Size * 0.5f;
+                // a little puff of powder where it lands
+                for (int k = 0; k < 4; k++)
+                    SpawnClump(g.X + Rnd.F(-6, 6), g.Y + g.Size * 0.5f - 2, Rnd.F(-40, 40), -Rnd.F(20, 70), BurstId, front: p == Ground);
+            }
+            else if (g.Y > H + 60) Gifts.RemoveAt(i);
+        }
+    }
+
+    // MARK: Opening presents
+
+    /// Every present holds one of four surprises
+    void Open(Gift g)
+    {
+        Gifts.Remove(g);
+        if (surprises.Count == 0)
+            for (int k = 0; k < 4; k++) surprises.Insert((int)Rnd.F(0, surprises.Count + 1), k);
+        int snowmen = 0;
+        foreach (var b in Balls) if (b.Decor == 1) snowmen++;
+        // skip the ones that can't happen right now
+        int i = surprises.FindIndex(k => k switch { 1 => g.On != null && snowmen < Cfg.MaxSnowmen, 2 => TreesOn && Trees.Count > 0, _ => true });
+        int kind = 0;
+        if (i >= 0) { kind = surprises[i]; surprises.RemoveAt(i); }
+        switch (kind)
+        {
+            case 1: PopSnowman(g.On, g.X); break;
+            case 2: LightTrees(g.X, g.Y); break;
+            case 3: SnowFountain(g.X, g.Y, front: g.On == null || g.On == Ground); break;
+            default: FireworkChain(g.X, g.Y); break;
+        }
+    }
+
+    void FireworkChain(float x, float y)
+    {
+        SpawnFireworks(x, y);
+        (float dx, float dy, float wait)[] more = { (-70, -90, 0.22f), (64, -140, 0.42f), (0, -215, 0.65f) };
+        foreach (var (dx, dy, wait) in more)
+        {
+            float fx = Math.Clamp(x + dx, 40, MathF.Max(40, W - 40)), fy = MathF.Max(60, y + dy);
+            later.Add((t + wait, () => SpawnFireworks(fx, fy)));
+        }
+    }
+
+    /// A real snowman, made of three snowballs: it can be grabbed, pushed and taken apart like one you built
+    void PopSnowman(Pile p, float x)
+    {
+        Snowball below = null;
+        (float r, int decor)[] parts = { (17, 0), (13, 2), (10, 1) };
+        x = Math.Clamp(x, p.MinX + 20, MathF.Max(p.MinX + 20, p.MinX + p.Width - 20));
+        foreach (var (r, decor) in parts)
+        {
+            var b = new Snowball { X = x, Y = p.TopY, R = 2, GrowTo = r, Decor = decor, Below = below, Pile = below == null ? p : null };
+            Balls.Add(b);
+            below = b;
+        }
+        TrimBalls(below);
+        for (int k = 0; k < 14; k++) SpawnClump(x + Rnd.F(-14, 14), p.TopY - 8, Rnd.F(-110, 110), -Rnd.F(80, 240), BurstId, front: p == Ground);
+    }
+
+    /// All the trees light up, one after the other, starting from the present
+    void LightTrees(float x, float y)
+    {
+        for (int k = 0; k < 16; k++)
+            Spark(x, y, Rnd.F(-120, 120), Rnd.F(-190, -40), Rnd.F(0.6f, 1.1f), Rnd.F(2.2f, 3.6f), 1f, 0.86f, 0.42f, true);
+        foreach (var tr in Trees)
+            later.Add((t + 0.15f + MathF.Abs(tr.X - x) / 1100, () =>
+            {
+                tr.Bright = 1;
+                for (int k = 0; k < 14; k++)
+                    Spark(tr.X, Ground.TopY - tr.Height * 0.93f, Rnd.F(-90, 90), Rnd.F(-130, 40), Rnd.F(0.7f, 1.3f), Rnd.F(2, 3.6f), 1f, 0.86f, 0.42f, false);
+            }));
+    }
+
+    /// Real snow, so it piles up around where it comes down
+    void SnowFountain(float x, float y, bool front)
+    {
+        for (int k = 0; k < 90; k++) SpawnClump(x + Rnd.F(-6, 6), y - 6, Rnd.F(-230, 230), -Rnd.F(260, 640), BurstId, front);
+    }
+
+    // MARK: Shaking trees
+
+    /// A click that also goes to whatever is under the overlay: a tree there shakes off its snow,
+    /// without ever getting in the way of your windows
+    public void Tap(float mx, float my)
+    {
+        if (!TreesOn) return;
+        foreach (var tr in Trees)
+        {
+            float up = Ground.TopY - my, h = tr.Height;
+            if (up >= 0 && up <= h && MathF.Abs(mx - tr.X) <= tr.Half * (1 - up / h) + 5) tr.Shake = 1;
+        }
+    }
+
+    void StepTrees(float dt)
+    {
+        foreach (var tr in Trees)
+        {
+            tr.Bright = MathF.Max(0, tr.Bright - dt / Cfg.SurpriseGlowSec);
+            if (tr.Shake <= 0) continue;
+            tr.Shake = MathF.Max(0, tr.Shake - dt / 0.9f);
+            for (int k = 0; k < 2 && tr.Shake > 0.35f && Rnd.F(0, 1) < 32 * dt; k++)
+            {
+                float up = Rnd.F(0.12f, 0.9f);
+                SpawnClump(tr.X + Rnd.F(-1, 1) * tr.Half * (1 - up), Ground.TopY - up * tr.Height, Rnd.F(-35, 35), Rnd.F(-30, 10), BurstId, front: true);
             }
         }
     }
@@ -886,18 +1094,24 @@ sealed class SnowWorld
     /// The present under a point (resting or still falling)
     Gift GiftAt(float mx, float my)
     {
-        foreach (var g in Gifts)
-            if (MathF.Abs(mx - g.X) < g.Size * 0.8f + 3 && MathF.Abs(my - g.Y) < g.Size * 0.8f + 3) return g;
+        for (int i = Gifts.Count - 1; i >= 0; i--)      // the one drawn on top first
+        {
+            var g = Gifts[i];
+            if (!g.Hidden && MathF.Abs(mx - g.X) < g.Size * 0.8f + 3 && MathF.Abs(my - g.Y) < g.Size * 0.8f + 3) return g;
+        }
         return null;
     }
 
     // MARK: Grabbing & snowmen
 
     /// The overlay normally lets every click through. Only while the mouse is over a snowball (or dragging one)
-    /// does it catch clicks, so you can grab the ball without clicking the window underneath.
+    /// does it catch clicks, so you can grab the ball without clicking the window underneath. The same goes for
+    /// presents, and for Santa once the mouse has rested on him a moment (he flies past all the time).
     public bool WantsMouse(float mx, float my) =>
         dragBall != null || sleighDrag || BallAt(mx, my) != null ||
-        (SleighOn && SantaHit(mx, my)) || GiftAt(mx, my) != null;
+        CanGrabSanta(mx, my) || GiftAt(mx, my) != null;
+
+    bool CanGrabSanta(float mx, float my) => SleighOn && santaHover >= Cfg.SantaGrabDelay && SantaHit(mx, my);
 
     /// The visible, resting snowball under a point (top of a stack first)
     Snowball BallAt(float mx, float my)
@@ -926,16 +1140,14 @@ sealed class SnowWorld
 
     public bool MouseDown(float mx, float my)
     {
-        // Clicking a present bursts it into fireworks
         var g = GiftAt(mx, my);
         if (g != null)
         {
-            Gifts.Remove(g);
-            SpawnFireworks(g.X, g.Y);
+            Open(g);
             return true;
         }
         // Clicking the sleigh grabs it: drag Santa anywhere, let go and he flies on
-        if (SleighOn && SantaHit(mx, my))
+        if (CanGrabSanta(mx, my))
         {
             sleighDrag = true;
             sDragOx = SleighX - mx; sDragOy = SleighY - my;
@@ -971,7 +1183,10 @@ sealed class SnowWorld
             // whatever throw the user gave it carries over into the flight
             SleighVx = Math.Clamp(sDragVx * 0.9f, -700, 700);
             SleighVy = Math.Clamp(sDragVy * 0.9f, -700, 700);
-            PickTarget();
+            // a hard throw sends him head over heels; either way he waves goodbye
+            if (sDragVx * sDragVx + sDragVy * sDragVy > 600 * 600) tumble = MathF.Tau;
+            waveUntil = t + (tumble > 0 ? 2.6f : 1.8f);
+            PlanPass();
             return;
         }
         var b = dragBall;
@@ -989,7 +1204,9 @@ sealed class SnowWorld
         else
         {
             // Let go: it falls (with a bit of the throw) and lands on whatever is below
-            b.Drop(Math.Clamp(dragVx * 0.5f, -600, 600), Math.Clamp(dragVy * 0.5f, -400, 400));
+            bool thrown = dragVx * dragVx + dragVy * dragVy > 500 * 500;   // a real throw flies far enough to hit Santa
+            if (thrown) b.Drop(Math.Clamp(dragVx * 0.9f, -1100, 1100), Math.Clamp(dragVy * 0.9f, -1100, 1100));
+            else b.Drop(dragVx * 0.5f, dragVy * 0.5f);
         }
     }
 
@@ -1161,7 +1378,7 @@ sealed class SnowWorld
     {
         while (Balls.Count > Cfg.MaxBalls)
         {
-            int i = Balls.FindIndex(x => !x.Falling && !x.Dragging && x.Decor == 0 && x != keep && x != activeBall);
+            int i = Balls.FindIndex(x => !x.Falling && !x.Dragging && x.Decor == 0 && x != keep && x != activeBall && Above(x) == null);
             if (i < 0) break;
             Balls.RemoveAt(i);
         }
@@ -1173,6 +1390,8 @@ sealed class SnowWorld
         {
             var b = Balls[i];
             bool gone = false;
+            if (b.GrowTo > b.R) b.R = MathF.Min(b.GrowTo, b.R + b.GrowTo * dt / 0.35f);
+            else b.GrowTo = 0;
             if (b.Falling)
             {
                 b.Decor = 0;
@@ -1183,7 +1402,8 @@ sealed class SnowWorld
                 b.Y += b.Vy * dt;
                 b.Rot += b.Vx * dt / b.R;
                 var p = b.Vy > 0 ? LandingSurface(b.X, prevBottom, b.Y + b.R) : null;
-                if (p != null) { Splat(b, p); gone = true; }   // falling snowballs burst into a heap of snow
+                if (SleighOn && !sleighDrag && b.R >= 5 && SantaHit(b.X, b.Y)) { HitSanta(b); gone = true; }
+                else if (p != null) { Splat(b, p); gone = true; }   // falling snowballs burst into a heap of snow
                 else if (b.Y > H + b.R * 2 || b.X < -100 || b.X > W + 100) gone = true;
             }
             else if (b.Dragging)
@@ -1220,11 +1440,11 @@ sealed class SnowWorld
 
     /// First surface a falling ball hits between two heights (y down): window tops front to back,
     /// then the taskbar / bottom of the screen, which catches everything.
-    Pile LandingSurface(float x, float top, float bottom)
+    Pile LandingSurface(float x, float top, float bottom, Pile ignore = null)
     {
         foreach (var w in Order)
         {
-            if (!Piles.TryGetValue(w.Id, out var p)) continue;
+            if (!Piles.TryGetValue(w.Id, out var p) || p == ignore) continue;
             int c = p.Col(x);
             if (c < 0 || p.Occ[c]) continue;
             float s = p.Surface(c);
@@ -1523,7 +1743,14 @@ unsafe static class Render
     const int SantaFrames = 24;
     const float SantaLoop = 4.5f;            // radians per second of the sleigh's bobbing; the deer gallops twice as fast
     const float SantaArt = 0.62f;            // logical pixels per drawing unit of the sleigh
-    static readonly SpriteSheet santaArt = new("santa.png", 4, 320, 184, 157.5f, 161.2f);
+    const float SantaPivot = 21;             // he tilts and tumbles around a point this far above the runners
+    static readonly SpriteSheet[] santaArt =
+    {
+        new("santa.png", 4, 320, 184, 157.5f, 161.2f),
+        new("santa-wave.png", 4, 320, 184, 157.5f, 161.2f),
+        new("santa-oops.png", 4, 320, 184, 157.5f, 161.2f),
+    };
+    static readonly SpriteSheet hatArt = new("hat.png", 1, 96, 64, 48, 32);
     static readonly SpriteSheet treeArt = new("trees.png", 6, 280, 420, 140, 412);
     static readonly SpriteSheet giftArt = new("gifts.png", 5, 84, 84, 42, 76);
     const float GiftArtSize = 28;            // width of the drawn box at scale 1
@@ -1534,6 +1761,8 @@ unsafe static class Render
         (-40, -16), (-24, -12), (-4, -10), (20, -12), (40, -17), (-30, -50),
         (-8, -46), (14, -47), (31, -52), (-18, -84), (2, -82), (19, -86),
     };
+    public const float TreeUnit = 0.8f;      // logical pixels per drawing unit of a tree of size 1
+    public static (float w, float h) TreeShape(int look) => treeShape[look % treeShape.Length];
     static readonly (float w, float h)[] treeShape = { (1, 1), (0.8f, 1.16f), (1.08f, 0.8f) };   // classic, tall, stocky
 
     // Snow heaped up in front of something standing in it, so it looks planted rather than pasted on.
@@ -1560,29 +1789,34 @@ unsafe static class Render
     // (twinkling fairy lights and a glowing star), and the snow it stands in.
     public static void Tree(uint* buf, int bw, int bh, XmasTree tr, Pile ground, float t, float s)
     {
-        float x = tr.X * s, y0 = ground.TopY * s, z = tr.Size * 0.8f * s;
-        treeArt.Draw(buf, bw, bh, tr.Look, x, y0, z, still: true);
+        float x = tr.X * s, y0 = ground.TopY * s, z = tr.Size * TreeUnit * s;
+        float angle = MathF.Sin(t * 22) * 0.05f * tr.Shake, cs = MathF.Cos(angle), sn = MathF.Sin(angle);
+        treeArt.Draw(buf, bw, bh, tr.Look, x, y0, z, still: true, angle: angle);
 
-        var (w, h) = treeShape[tr.Look % treeShape.Length];
-        Glow(buf, bw, bh, x, y0 - 156 * h * z, 26 * z, 0.34f + 0.10f * MathF.Sin(t * 2 + tr.Seed), 1f, 0.84f, 0.43f);
+        var (w, h) = TreeShape(tr.Look);
+        float shine = MathF.Min(1, tr.Bright * 1.6f), starUp = 156 * h * z;
+        Glow(buf, bw, bh, x + starUp * sn, y0 - starUp * cs, (26 + 22 * shine) * z,
+             0.34f + 0.10f * MathF.Sin(t * 2 + tr.Seed) + 0.35f * shine, 1f, 0.84f, 0.43f);
         for (int k = 0; k < treeLights.Length; k++)
         {
-            float a = 0.35f + 0.65f * MathF.Max(0, MathF.Sin(t * 2.4f + k * 1.9f + tr.Seed));
-            float lx = x + treeLights[k].x * w * z, ly = y0 + treeLights[k].y * h * z;
-            Glow(buf, bw, bh, lx, ly, 7 * z, 0.5f * a, 1f, 0.80f, 0.43f);
+            float a = MathF.Max(0.35f + 0.65f * MathF.Max(0, MathF.Sin(t * 2.4f + k * 1.9f + tr.Seed)), shine);
+            float dx = treeLights[k].x * w * z, dy = treeLights[k].y * h * z;
+            float lx = x + dx * cs - dy * sn, ly = y0 + dx * sn + dy * cs;
+            Glow(buf, bw, bh, lx, ly, (7 + 8 * shine) * z, (0.5f + 0.25f * shine) * a, 1f, 0.80f, 0.43f);
             Circle(buf, bw, bh, lx, ly, 1.9f * z, 1f, 0.94f, 0.77f, 0.5f + 0.5f * a);
         }
         Drift(buf, bw, bh, ground, tr.X, 34 * tr.Size, 7 * tr.Size, s);
     }
 
     // A present: once landed it sits a little way into the snow, and sparkles now and then to invite a click
-    public static void GiftBox(uint* buf, int bw, int bh, Gift g, Pile ground, float t, float s)
+    public static void GiftBox(uint* buf, int bw, int bh, Gift g, float t, float s)
     {
+        if (g.Hidden) return;
         float bottom = g.Y + g.Size * 0.5f;
-        if (g.Landed) bottom = MathF.Min(bottom + 3, ground.TopY);   // sink in a little, but never through the ground
+        if (g.Landed) bottom = MathF.Min(bottom + 3, g.On.TopY);   // sink in a little, but never through the surface
         giftArt.Draw(buf, bw, bh, g.Wrap, g.X * s, bottom * s, g.Size / GiftArtSize * s, still: g.Landed);
         if (!g.Landed) return;
-        Drift(buf, bw, bh, ground, g.X, g.Size * 0.85f, 3.5f, s);
+        Drift(buf, bw, bh, g.On, g.X, g.Size * 0.85f, 3.5f, s);
         float a = MathF.Sin(t * 1.8f + g.Phase);
         if (a > 0.86f)
             Glow(buf, bw, bh, (g.X + g.Size * 0.45f) * s, (bottom - g.Size * 0.85f) * s, 7 * s, (a - 0.86f) / 0.14f * 0.8f, 1f, 0.95f, 0.7f);
@@ -1605,20 +1839,15 @@ unsafe static class Render
 
     // Santa in a sleigh pulled by a red-nosed reindeer, flying across the sky.
     // (x, y) is the middle of the sleigh's runners and the deer; dir is +1 facing right, -1 facing left.
-    public static void Santa(uint* buf, int bw, int bh, float x, float y, int dir, float t, float moving, float s)
+    public static void Santa(uint* buf, int bw, int bh, float x, float y, int dir, float t, float s, float angle = 0, int pose = 0)
     {
-        // a faint magical trail behind the sleigh while flying
-        if (moving > 0.25f)
-            for (int k = 1; k <= 3; k++)
-                Glow(buf, bw, bh, (x - dir * (66 + k * 15)) * s, (y - 14 + k * 3) * s, (6.5f - k) * s,
-                     0.30f * moving * (1 - k / 4f), 1f, 0.88f, 0.55f);
-
         float loop = t * SantaLoop % MathF.Tau;
         int frame = Math.Min(SantaFrames - 1, (int)(loop / MathF.Tau * SantaFrames));
-        santaArt.Draw(buf, bw, bh, frame, x * s, y * s, s, flip: dir < 0);
+        santaArt[pose].Draw(buf, bw, bh, frame, x * s, y * s, s, flip: dir < 0, angle: angle, pivotUp: SantaPivot * SpriteSheet.ArtScale);
         // the nose glows
-        float bob = MathF.Sin(2 * MathF.Tau * frame / SantaFrames) * 1.6f;
-        Glow(buf, bw, bh, (x + dir * 118 * SantaArt) * s, (y + (bob - 77) * SantaArt) * s, 11 * s, 0.38f, 1f, 0.30f, 0.26f);
+        float nx = 118 * SantaArt, ny = (MathF.Sin(2 * MathF.Tau * frame / SantaFrames) * 1.6f - 77) * SantaArt + SantaPivot;
+        float cs = MathF.Cos(angle), sn = MathF.Sin(angle);
+        Glow(buf, bw, bh, (x + dir * (nx * cs - ny * sn)) * s, (y - SantaPivot + nx * sn + ny * cs) * s, 11 * s, 0.38f, 1f, 0.30f, 0.26f);
     }
 
     static readonly List<Snowball> drawOrder = new();
@@ -1637,10 +1866,17 @@ unsafe static class Render
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
-        foreach (var g in w.Gifts) GiftBox(buf, bw, bh, g, w.Ground, w.Time, s);
+        foreach (var g in w.Gifts) GiftBox(buf, bw, bh, g, w.Time, s);
         if (w.SleighOn)
-            Santa(buf, bw, bh, w.SleighX, w.SleighY, w.SleighDir, w.Time,
-                  Math.Clamp(MathF.Sqrt(w.SleighVx * w.SleighVx + w.SleighVy * w.SleighVy) / 140f, 0, 1), s);
+        {
+            foreach (var (x, y, at) in w.Trail)
+            {
+                float a = 1 - (w.Time - at);
+                Glow(buf, bw, bh, x * s, y * s, (2 + 5 * a) * s, 0.5f * a, 1f, 0.86f, 0.52f);
+            }
+            if (w.Hat != null) hatArt.Draw(buf, bw, bh, 0, w.Hat.X * s, w.Hat.Y * s, s, angle: w.Hat.Angle);
+            Santa(buf, bw, bh, w.SleighX, w.SleighY, w.SleighDir, w.Time, s, w.SleighAngle, w.SantaPose);
+        }
         foreach (var f in w.Flakes) if (f.Clump || f.Layer == 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
         Fireworks(buf, bw, bh, w.Particles, s);
     }
@@ -1800,7 +2036,7 @@ static unsafe class Program
     static double lastT;
     static bool paused;
     static bool catching;                     // overlay currently takes mouse clicks (mouse over a snowball)
-    static bool dragging;
+    static bool dragging, wasPressed;
     static IntPtr handCursor, arrowCursor;
     static float mouseX, mouseY;              // logical pixels
     static readonly Dictionary<string, string> settings = new();
@@ -1941,7 +2177,11 @@ static unsafe class Program
         // Safety net: if the button was released somewhere we didn't hear about, let go of the ball
         if (dragging && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) EndDrag();
         world.Update(dt, ReadWindows, ReadTaskbarTop, mouseX, mouseY);
-        SetCatching(world.WantsMouse(mouseX, mouseY));
+        bool pressed = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+        if (pressed && !wasPressed && !catching) world.Tap(mouseX, mouseY);
+        wasPressed = pressed;
+        // Don't step in while you are dragging or selecting something in another window
+        SetCatching(world.WantsMouse(mouseX, mouseY) && (catching || !pressed));
         Render.World((uint*)bits, bw, bh, world, scale);
 
         var dst = new POINT();
@@ -2021,8 +2261,11 @@ static unsafe class Program
             "•  Carry it: hold the left mouse button on a snowball and drag\n" +
             "•  Build a snowman: stack three snowballs\n" +
             "•  Make snow fly: drag a window\n" +
-            "•  Santa flies across the sky by himself; click and hold him to drag him anywhere\n" +
-            "•  He drops presents while flying — click a present for fireworks! 🎁🎆\n" +
+            "•  Santa flies all over the screen: rest the mouse on him, then drag him, or throw him! 🎅\n" +
+            "•  He drops presents: click one, there are four different surprises inside 🎁\n" +
+            "•  Presents land on your windows too; drag the window to shake them off\n" +
+            "•  Click a tree to shake off its snow 🎄\n" +
+            "•  Throw a snowball at Santa and see what happens…\n" +
             "•  Hang fairy lights: tray icon → Fairy lights\n\n" +
             "Find everything under the ❄ icon in the system tray (bottom right; click ^ if you don't see it).";
         MessageBoxW(IntPtr.Zero, text, "Welcome to WinterIsComing ❄", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);

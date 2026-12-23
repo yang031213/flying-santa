@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Source of the sprite sheets next to this file (santa.png, trees.png, gifts.png).
+<!-- Source of the sprite sheets next to this file (santa*.png, trees.png, gifts.png, hat.png).
      Everything is drawn here with canvas paths. Open it in a browser to see the sheets; change a
      color or a shape, then right-click each sheet and save it over the matching PNG.
      The cell sizes and anchors at the bottom must match windows/Sprites.cs. -->
 <html lang="en"><head><meta charset="utf-8"><title>Flying Santa sprites</title>
 <style>body{margin:16px;background:#6E93B8;color:#fff;font:14px system-ui}canvas{display:block;margin:8px 0 24px}</style></head><body>
-santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>
+santa.png<canvas id="santa"></canvas>trees.png<canvas id="trees"></canvas>gifts.png<canvas id="gifts"></canvas>hat.png<canvas id="hat"></canvas>santa-wave.png<canvas id="santa-wave"></canvas>santa-oops.png<canvas id="santa-oops"></canvas>
 <script>
 const TAU=Math.PI*2;
 const lg=(c,x0,y0,x1,y1,...s)=>{const g=c.createLinearGradient(x0,y0,x1,y1);s.forEach((v,i)=>g.addColorStop(i/(s.length-1),v));return g};
@@ -30,7 +30,12 @@ function deer(c,t){const g=Math.sin(t*9),br='#A8703F',dk='#7C4C29',lt='#E9C79B';
  E(c,143,-82,2.6,3.2,'#2B1B14');E(c,143.9,-83.2,1,1,'#fff');E(c,136,-75,3.4,2.2,'rgba(232,90,80,.35)');S(c,'M150,-69 C153,-67 156,-68 158,-70','#8A5A35',1.5);
  S(c,'M113,-63 C119,-57 129,-55 138,-59','#2F7D63',7.5);c.save();c.translate(114,-60);c.rotate(.15*Math.sin(t*9+.6));F(c,'M0,-4 C-8,-3 -14,2 -21,-1 L-19,8 C-12,10 -5,7 2,3Z','#27694F');c.restore();
  E(c,127,-53,3.6,3.6,'#F4BE4F');S(c,'M125,-52 L129,-52','#A06B16',1)}
-function newSanta(c,t,wave=0){const bob=Math.sin(t*4.5)*1.4;
+function hat(c,w){
+ F(c,`M15,-87 C12,-106 -8,-117 -26,-110 C-36,-106 -42,${-99+w} -45,${-91+w} C-36,-97 -27,-99 -21,-96 C-18,-93 -18,-89 -18,-85Z`,lg(c,-30,-112,10,-86,'#EA5054','#B8262F'));
+ E(c,-46,-89+w,6.6,6.6,'#FFFDF8');E(c,-44.6,-87+w,4,3.6,'#DFE6F2');
+ c.save();c.translate(-1,-87);c.rotate(-.05);c.fillStyle='#FFFDF8';c.beginPath();c.roundRect(-19,-5,38,10,5);c.fill();c.fillStyle='#DFE6F2';c.beginPath();c.roundRect(-16,1.6,32,3,1.5);c.fill();c.restore()}
+// pose: 0 = driving, 1 = waving, 2 = a snowball just knocked his hat off
+function newSanta(c,t,pose=0){const wave=pose==1;const bob=Math.sin(t*4.5)*1.4;
  S(c,`M27,${-43+bob} C58,-30 92,-42 124,-57`,'#7A2B2A',2);S(c,'M42,-24 C60,-22 74,-30 84,-34','#7A2B2A',2.4);
  c.save();c.translate(0,Math.sin(t*9)*1.6);deer(c,t);c.restore();
  miniGift(c,-52,-72+bob*.6,17,17,'#3E7FC1','#FFE9B8',-.35);miniGift(c,-34,-79+bob*.6,14,18,'#2F7D63','#F4BE4F',.18);
@@ -38,15 +43,14 @@ function newSanta(c,t,wave=0){const bob=Math.sin(t*4.5)*1.4;
  c.save();c.translate(0,bob);
  F(c,'M-29,-26 C-32,-50 -20,-64 -5,-64 C11,-64 19,-49 17,-26Z',lg(c,-28,-60,16,-28,'#E5474B','#B3242F'));
  S(c,'M-28,-37 C-14,-33 4,-33 17,-37','#33222A',5);c.strokeStyle='#F4BE4F';c.lineWidth=2;c.strokeRect(-1,-38.4,7,6.4);
- if(wave>0){c.save();c.translate(11,-50);c.rotate(-.75+Math.sin(t*12)*.22);S(c,'M0,0 L22,0','#C9323A',11);S(c,'M22,-5 L22,5','#FFFDF8',6);E(c,29.5,0,6,5.6,'#2F7D63');c.restore()}else{S(c,'M8,-54 C13,-48 18,-45 23,-44','#C9323A',11);S(c,'M24.5,-49 L23.5,-39.5','#FFFDF8',5.5);E(c,30.5,-43.4,5.6,5.2,'#2F7D63')}
+ if(wave){c.save();c.translate(11,-50);c.rotate(-.75+Math.sin(t*13.5)*.22);S(c,'M0,0 L22,0','#C9323A',11);S(c,'M22,-5 L22,5','#FFFDF8',6);E(c,29.5,0,6,5.6,'#2F7D63');c.restore()}else{S(c,'M8,-54 C13,-48 18,-45 23,-44','#C9323A',11);S(c,'M24.5,-49 L23.5,-39.5','#FFFDF8',5.5);E(c,30.5,-43.4,5.6,5.2,'#2F7D63')}
  F(c,'M-20,-72 C-26,-54 -14,-41 1,-40 C15,-43 22,-56 16,-72Z','#FFFDF8');F(c,'M-20,-66 C-22,-52 -12,-42 1,-40 C-7,-47 -14,-54 -13,-68Z','#DFE6F2');
- E(c,-1,-76,16,14,'#FFD9BE');E(c,-9,-71,4,2.8,'rgba(238,98,90,.45)');E(c,11,-71,4,2.8,'rgba(238,98,90,.45)');
- S(c,'M-8,-77 C-6,-80.5 -3,-80.5 -1,-77 M6,-77 C8,-80.5 11,-80.5 12.5,-77','#33222A',1.9);S(c,'M-9,-83 C-6,-85.5 -3,-85 -1,-83.5 M6,-83.5 C9,-85.5 11,-85 13,-83','#FFFDF8',2.6);
- F(c,'M4,-68 C-2,-73 -12,-71 -17,-64 C-10,-62 -1,-61 4,-66 C9,-61 16,-62 21,-65 C17,-72 9,-73 4,-68Z','#FFFDF8');E(c,4,-72.5,3.9,3.3,'#F19C86');F(c,'M0,-62 C2,-58 7,-58 9,-62 C6,-61 3,-61 0,-62Z','#B5434A');
- const w=Math.sin(t*4.5+.9)*2.5;
- F(c,`M15,-87 C12,-106 -8,-117 -26,-110 C-36,-106 -42,${-99+w} -45,${-91+w} C-36,-97 -27,-99 -21,-96 C-18,-93 -18,-89 -18,-85Z`,lg(c,-30,-112,10,-86,'#EA5054','#B8262F'));
- E(c,-46,-89+w,6.6,6.6,'#FFFDF8');E(c,-44.6,-87+w,4,3.6,'#DFE6F2');
- c.save();c.translate(-1,-87);c.rotate(-.05);c.fillStyle='#FFFDF8';c.beginPath();c.roundRect(-19,-5,38,10,5);c.fill();c.fillStyle='#DFE6F2';c.beginPath();c.roundRect(-16,1.6,32,3,1.5);c.fill();c.restore();
+ if(pose==2){[[-16,-82,6],[-13,-88,5],[14,-83,5],[11,-88,4.4]].forEach(q=>E(c,q[0],q[1],q[2],q[2],'#FFFDF8'))}
+ E(c,-1,-76,16,14,'#FFD9BE');if(pose==2)S(c,`M-3,-89 C-7,-97 2,-101 3,-95 M1,-89 C1,-95 8,-98 9,-93`,'#FFFDF8',2.6);E(c,-9,-71,4,2.8,'rgba(238,98,90,.45)');E(c,11,-71,4,2.8,'rgba(238,98,90,.45)');
+ if(pose==2){[-4.5,9].forEach(x=>{E(c,x,-78,3.9,4.4,'#fff');E(c,x+.6,-77.6,1.9,2.3,'#33222A');E(c,x+1.2,-78.6,.7,.7,'#fff')});S(c,'M-9,-86 C-6,-88.5 -3,-88 -1,-86.5 M6,-86.5 C9,-88.5 11,-88 13,-86','#FFFDF8',2.4)}
+ else{S(c,'M-8,-77 C-6,-80.5 -3,-80.5 -1,-77 M6,-77 C8,-80.5 11,-80.5 12.5,-77','#33222A',1.9);S(c,'M-9,-83 C-6,-85.5 -3,-85 -1,-83.5 M6,-83.5 C9,-85.5 11,-85 13,-83','#FFFDF8',2.6);}
+ F(c,'M4,-68 C-2,-73 -12,-71 -17,-64 C-10,-62 -1,-61 4,-66 C9,-61 16,-62 21,-65 C17,-72 9,-73 4,-68Z','#FFFDF8');E(c,4,-72.5,3.9,3.3,'#F19C86');if(pose==2)E(c,4.5,-59.5,3.2,3.8,'#8E2F38');else F(c,'M0,-62 C2,-58 7,-58 9,-62 C6,-61 3,-61 0,-62Z','#B5434A');
+ if(pose<2)hat(c,Math.sin(t*4.5+.9)*2.5);
  
  c.restore();
  S(c,'M-40,-4 L-34,-15 M14,-4 L10,-15','#C98A2B',3.6);S(c,'M-62,-9 C-60,-4 -56,-3 -50,-3 L32,-3 C50,-3 56,-17 46,-22 C40,-24 37,-17 42,-15','#F0B647',4.6);
@@ -89,7 +93,9 @@ function sheet(id,cols,rows,cw,ch,draw){const cv=document.getElementById(id);cv.
  for(let i=0;i<cols*rows;i++)c.drawImage(draw(i),(i%cols)*cw,(i/cols|0)*ch)}
 // 24 frames of one gallop loop, 2 px per screen px at 100% scaling; anchor = sleigh runners
 const SZ=.62*2;
-sheet('santa',4,6,320,184,i=>sticker(c=>{c.translate(85*SZ,130*SZ);c.scale(SZ,SZ);newSanta(c,i/24*TAU/4.5)},320,184,1,1.1*2));
+['santa','santa-wave','santa-oops'].forEach((id,pose)=>sheet(id,4,6,320,184,i=>sticker(c=>{c.translate(85*SZ,130*SZ);c.scale(SZ,SZ);newSanta(c,i/24*TAU/4.5,pose)},320,184,1,1.1*2)));
+// the hat on its own, flying off; anchor = its middle
+sheet('hat',1,1,96,64,()=>sticker(c=>{c.translate(48,32);c.scale(SZ,SZ);c.translate(16,97);hat(c,0)},96,64,1,1.1*2));
 // 3 shapes x 2 sets of bauble colors; anchor = bottom of the trunk
 sheet('trees',6,1,280,420,i=>sticker(c=>{c.translate(140,412);c.scale(2,2);treeStatic(c,i%3,i<3?1:2)},280,420,1,1.8));
 // 5 wrapping papers; anchor = bottom of the box

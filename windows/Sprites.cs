@@ -7,6 +7,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Threading.Tasks;
 
 namespace WinterIsComing;
 
@@ -24,26 +25,33 @@ sealed class SpriteSheet
 {
     public const float ArtScale = 2;     // the art has 2 pixels per logical pixel, so it stays sharp up to 200%
 
-    readonly string file;
     readonly int cols, cellW, cellH;
     readonly float anchorX, anchorY;
     readonly Dictionary<(int cell, int w), Sprite> scaled = new();
-    Sprite sheet;
+    readonly Task<Sprite> sheet;         // unpacked in the background as soon as the app starts
 
     public SpriteSheet(string file, int cols, int cellW, int cellH, float anchorX, float anchorY)
     {
-        this.file = file; this.cols = cols; this.cellW = cellW; this.cellH = cellH;
+        sheet = Task.Run(() => Png.Load(file));
+        this.cols = cols; this.cellW = cellW; this.cellH = cellH;
         this.anchorX = anchorX; this.anchorY = anchorY;
     }
 
     /// Draw a cell with its anchor at (x, y) in physical pixels. scale 1 = physical size of the art at 100%.
     /// still = snap to whole pixels, so things that don't move stay perfectly crisp.
-    public unsafe void Draw(uint* buf, int bw, int bh, int cell, float x, float y, float scale, bool flip = false, bool still = false)
+    /// angle turns the picture (radians, clockwise when not flipped) around the point `pivotUp` art pixels above the anchor.
+    public unsafe void Draw(uint* buf, int bw, int bh, int cell, float x, float y, float scale, bool flip = false,
+                            bool still = false, float angle = 0, float pivotUp = 0)
     {
         int w = Math.Max(1, (int)MathF.Round(cellW * scale / ArtScale));
         float k = w / (float)cellW;
         if (!scaled.TryGetValue((cell, w), out var sp))
             scaled[(cell, w)] = sp = Shrink(cell, w, Math.Max(1, (int)MathF.Round(cellH * k)));
+        if (MathF.Abs(angle) > 0.002f)
+        {
+            BlitTurned(buf, bw, bh, sp, x, y - pivotUp * k, anchorX * k, (anchorY - pivotUp) * k, angle, flip);
+            return;
+        }
         float left = x - (flip ? cellW - anchorX : anchorX) * k, top = y - anchorY * k;
         if (still) { left = MathF.Round(left); top = MathF.Round(top); }
         Blit(buf, bw, bh, sp, left, top, flip);
@@ -52,7 +60,7 @@ sealed class SpriteSheet
     // Area-average a cell down (or up) to w × h
     Sprite Shrink(int cell, int w, int h)
     {
-        sheet ??= Png.Load(file);
+        var art = sheet.Result;
         int ox = cell % cols * cellW, oy = cell / cols * cellH;
         float sx = cellW / (float)w, sy = cellH / (float)h;
         var px = new uint[w * h];
@@ -67,7 +75,7 @@ sealed class SpriteSheet
                     {
                         float a = (MathF.Min(x1, u + 1) - MathF.Max(x0, u)) * (MathF.Min(y1, v + 1) - MathF.Max(y0, v));
                         if (a <= 0) continue;
-                        uint p = sheet.Px[(oy + v) * sheet.W + ox + u];
+                        uint p = art.Px[(oy + v) * art.W + ox + u];
                         for (int c = 0; c < 4; c++) sum[c] += ((p >> (c * 8)) & 0xFF) * a;
                         total += a;
                     }
@@ -76,6 +84,24 @@ sealed class SpriteSheet
                 px[y * w + x] = q;
             }
         return new Sprite(w, h, px);
+    }
+
+    // Blend four neighboring pixels (weights add up to 256), two color channels at a time
+    static uint Mix(uint a, uint b, uint c, uint d, uint wa, uint wb, uint wc, uint wd)
+    {
+        uint rb = ((a & 0xFF00FF) * wa + (b & 0xFF00FF) * wb + (c & 0xFF00FF) * wc + (d & 0xFF00FF) * wd) >> 8;
+        uint ag = ((a >> 8) & 0xFF00FF) * wa + ((b >> 8) & 0xFF00FF) * wb + ((c >> 8) & 0xFF00FF) * wc + ((d >> 8) & 0xFF00FF) * wd;
+        return (rb & 0xFF00FF) | (ag & 0xFF00FF00);
+    }
+
+    // Put a premultiplied pixel on top of another one
+    static unsafe void Over(uint* dst, uint p)
+    {
+        uint alpha = p >> 24;
+        if (alpha == 0) return;
+        if (alpha == 255) { *dst = p; return; }
+        uint d = *dst, inv = 256 - alpha;
+        *dst = p + (((d & 0xFF00FF) * inv >> 8) & 0xFF00FF) + ((((d >> 8) & 0xFF00FF) * inv) & 0xFF00FF00);
     }
 
     // Copy a sprite over the buffer. Positions between two pixels are blended, so slow flight looks smooth.
@@ -93,22 +119,43 @@ sealed class SpriteSheet
             {
                 uint* row = buf + (long)(iy + y) * bw + ix;
                 for (int x = Math.Max(0, -ix); x <= W && ix + x < bw; x++)
+                    Over(row + x, w00 == 256 ? At(x, y) : Mix(At(x, y), At(x - 1, y), At(x, y - 1), At(x - 1, y - 1), w00, w10, w01, w11));
+            }
+        }
+    }
+
+    // The same, turned by an angle: (px, py) on screen is the point (ax, ay) of the sprite it turns around
+    static unsafe void BlitTurned(uint* buf, int bw, int bh, Sprite sp, float px, float py, float ax, float ay, float angle, bool flip)
+    {
+        float cs = MathF.Cos(angle), sn = MathF.Sin(angle), side = flip ? -1 : 1;
+        int W = sp.W, H = sp.H;
+        float x0 = float.MaxValue, y0 = x0, x1 = float.MinValue, y1 = x1;
+        for (int c = 0; c < 4; c++)      // where the corners end up
+        {
+            float u = (c & 1) * W - ax, v = (c >> 1) * H - ay;
+            float x = px + side * (u * cs - v * sn), y = py + u * sn + v * cs;
+            x0 = MathF.Min(x0, x); x1 = MathF.Max(x1, x); y0 = MathF.Min(y0, y); y1 = MathF.Max(y1, y);
+        }
+        int ix0 = Math.Max(0, (int)MathF.Floor(x0) - 1), ix1 = Math.Min(bw - 1, (int)MathF.Ceiling(x1) + 1);
+        int iy0 = Math.Max(0, (int)MathF.Floor(y0) - 1), iy1 = Math.Min(bh - 1, (int)MathF.Ceiling(y1) + 1);
+        fixed (uint* src = sp.Px)
+        {
+            uint* s = src;
+            uint At(int x, int y) => (uint)x < (uint)W && (uint)y < (uint)H ? s[y * W + x] : 0;
+            for (int y = iy0; y <= iy1; y++)
+            {
+                uint* row = buf + (long)y * bw;
+                float dy = y + 0.5f - py;
+                for (int x = ix0; x <= ix1; x++)
                 {
-                    uint p = At(x, y);
-                    if (w00 != 256)
-                    {
-                        uint a = At(x - 1, y), b = At(x, y - 1), c = At(x - 1, y - 1);
-                        if ((p | a | b | c) == 0) continue;
-                        // two color channels at a time
-                        uint rb = ((p & 0xFF00FF) * w00 + (a & 0xFF00FF) * w10 + (b & 0xFF00FF) * w01 + (c & 0xFF00FF) * w11) >> 8;
-                        uint ag = ((p >> 8) & 0xFF00FF) * w00 + ((a >> 8) & 0xFF00FF) * w10 + ((b >> 8) & 0xFF00FF) * w01 + ((c >> 8) & 0xFF00FF) * w11;
-                        p = (rb & 0xFF00FF) | (ag & 0xFF00FF00);
-                    }
-                    uint alpha = p >> 24;
-                    if (alpha == 0) continue;
-                    if (alpha == 255) { row[x] = p; continue; }
-                    uint d = row[x], inv = 256 - alpha;
-                    row[x] = p + (((d & 0xFF00FF) * inv >> 8) & 0xFF00FF) + ((((d >> 8) & 0xFF00FF) * inv) & 0xFF00FF00);
+                    // turn the screen pixel back into the sprite's own frame
+                    float dx = (x + 0.5f - px) * side;
+                    float u = dx * cs + dy * sn + ax - 0.5f, v = dy * cs - dx * sn + ay - 0.5f;
+                    if (u <= -1 || v <= -1 || u >= W || v >= H) continue;
+                    int iu = (int)MathF.Floor(u), iv = (int)MathF.Floor(v);
+                    uint fx = (uint)((u - iu) * 256), fy = (uint)((v - iv) * 256);
+                    uint w11 = fx * fy >> 8, w10 = fx - w11, w01 = fy - w11;
+                    Over(row + x, Mix(At(iu, iv), At(iu + 1, iv), At(iu, iv + 1), At(iu + 1, iv + 1), 256 - w10 - w01 - w11, w10, w01, w11));
                 }
             }
         }
