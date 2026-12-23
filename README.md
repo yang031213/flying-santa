@@ -1,5 +1,7 @@
 # ❄︎ WinterIsComing ❄︎
 
+[中文介绍](README.zh-CN.md) | English
+
 A little snowfall for your desktop, on Mac, Windows and Linux ☃️
 
 Snow drifts down and settles on your windows, the Dock and the taskbar. Roll it into snowballs, stack them into a snowman, and hang some fairy lights while you're at it.
