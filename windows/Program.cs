@@ -47,6 +47,8 @@ static class Cfg
     public const float BulbCore = 5.5f;            // size of a bulb's bright center
     public const float SantaSpeedMin = 105;        // cruising speed of the flying sleigh (px/s)
     public const float SantaSpeedMax = 185;
+    public const float SantaHalfW = 78;            // size of the sleigh picture around its position
+    public const float SantaH = 78;
     public const float SantaTurn = 1.05f;          // how quickly the sleigh curves toward its next waypoint
     public const float GiftEveryMin = 2.2f;        // seconds between presents dropped in flight
     public const float GiftEveryMax = 5.5f;
@@ -193,6 +195,7 @@ sealed class Snowball
 sealed class XmasTree
 {
     public float X, Size;
+    public int Look;                  // which of the tree pictures (shape + bauble colors)
     public int Seed;
 }
 
@@ -200,8 +203,8 @@ sealed class XmasTree
 
 sealed class Gift
 {
-    public float X, Y, Vx, Vy, Size = 12;
-    public int Color;                 // index into Render.GiftColors
+    public float X, Y, Vx, Vy, Size = 26;
+    public int Wrap;                  // which wrapping paper (0 … Render.GiftWraps - 1)
     public bool Landed;
     public float Phase = Rnd.F(0, 6.28f);
 }
@@ -357,7 +360,7 @@ sealed class SnowWorld
         W = w; H = h;
         ResetGround(h, false);
         SleighX = Math.Clamp(SleighX, 80, MathF.Max(80, W - 80));
-        SleighY = Math.Clamp(SleighY, 40, MathF.Max(40, H * 0.75f));
+        SleighY = Math.Clamp(SleighY, Cfg.SantaH, MathF.Max(Cfg.SantaH, H * 0.75f));
         PickTarget();
         BuildTrees();
     }
@@ -382,7 +385,8 @@ sealed class SnowWorld
             float x = spacing * (i + 0.5f) + (float)(rng.NextDouble() - 0.5) * spacing * 0.6f;
             Trees.Add(new XmasTree
             {
-                X = Math.Clamp(x, 46, MathF.Max(46, W - 46)),
+                X = Math.Clamp(x, 60, MathF.Max(60, W - 60)),
+                Look = i % Render.TreeLooks,
                 Size = 0.82f + (float)rng.NextDouble() * 0.42f,
                 Seed = rng.Next(1000, 9999),
             });
@@ -714,7 +718,7 @@ sealed class SnowWorld
             sleighTgtX = right ? Rnd.F(W * 0.55f, W - 90) : Rnd.F(90, W * 0.45f);
         }
         else sleighTgtX = Rnd.F(90, MathF.Max(91, W - 90));
-        sleighTgtY = Rnd.F(44, MathF.Max(46, H * 0.62f));
+        sleighTgtY = Rnd.F(Cfg.SantaH + 10, MathF.Max(Cfg.SantaH + 12, H * 0.62f));
         sleighSpd = Rnd.F(Cfg.SantaSpeedMin, Cfg.SantaSpeedMax);
         sleighTgtAt = t;
     }
@@ -728,7 +732,7 @@ sealed class SnowWorld
         {
             // Held in the mouse's hand: follow the cursor, and remember how fast it is being swung
             float tx = Math.Clamp(mx + sDragOx, 40, MathF.Max(40, W - 40));
-            float ty = Math.Clamp(my + sDragOy, 30, MathF.Max(30, H - 30));
+            float ty = Math.Clamp(my + sDragOy, Cfg.SantaH, MathF.Max(Cfg.SantaH, H - 30));
             if (dt > 0)
             {
                 sDragVx = sDragVx * 0.7f + (tx - SleighX) / dt * 0.3f;
@@ -753,10 +757,10 @@ sealed class SnowWorld
         SleighY += SleighVy * dt;
 
         // Stay over the screen: bounce softly off the edges
-        if (SleighX < 70) { SleighX = 70; SleighVx = MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
-        else if (SleighX > W - 70) { SleighX = W - 70; SleighVx = -MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
+        if (SleighX < Cfg.SantaHalfW) { SleighX = Cfg.SantaHalfW; SleighVx = MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
+        else if (SleighX > W - Cfg.SantaHalfW) { SleighX = W - Cfg.SantaHalfW; SleighVx = -MathF.Abs(SleighVx) * 0.5f; PickTarget(); }
         float skyBottom = MathF.Max(90, H * 0.80f);
-        if (SleighY < 34) { SleighY = 34; SleighVy = MathF.Abs(SleighVy) * 0.5f; }
+        if (SleighY < Cfg.SantaH) { SleighY = Cfg.SantaH; SleighVy = MathF.Abs(SleighVy) * 0.5f; }
         else if (SleighY > skyBottom) { SleighY = skyBottom; SleighVy = -MathF.Abs(SleighVy) * 0.5f; PickTarget(); }
 
         if (SleighVx > 16) SleighDir = 1;
@@ -774,12 +778,12 @@ sealed class SnowWorld
     {
         var g = new Gift
         {
-            X = SleighX - SleighDir * 20 + Rnd.F(-4, 4),
+            X = SleighX - SleighDir * 54 + Rnd.F(-4, 4),   // out of the sack at the back
             Y = SleighY - 26,
             Vx = SleighVx * 0.35f + Rnd.F(-16, 16),
             Vy = 40,
-            Size = Rnd.F(10.5f, 14),
-            Color = (int)Rnd.F(0, 4),
+            Size = 24 + 2 * (int)Rnd.F(0, 3),
+            Wrap = (int)Rnd.F(0, Render.GiftWraps),
         };
         Gifts.Add(g);
         // Too many presents on the ground: the oldest one quietly disappears
@@ -876,7 +880,7 @@ sealed class SnowWorld
     public bool SantaHit(float mx, float my)
     {
         float lx = (mx - SleighX) * SleighDir, ly = my - SleighY;
-        return lx >= -36 && lx <= 76 && ly >= -50 && ly <= 6;
+        return lx >= -Cfg.SantaHalfW && lx <= Cfg.SantaHalfW && ly >= -Cfg.SantaH && ly <= 4;
     }
 
     /// The present under a point (resting or still falling)
@@ -1514,135 +1518,74 @@ unsafe static class Render
         }
     }
 
-    // A decorated Christmas tree standing in the snow along the bottom of the screen:
-    // five layered tiers with shaded branches, lacy tips, snow on the slopes, a golden
-    // garland zigzagging down, twinkling baubles and a bright five-pointed star.
-    public static void Tree(uint* buf, int bw, int bh, XmasTree tr, float baseY, float t, float s)
+    // --- illustrated sprites (see Sprites.cs and art/sprites.html)
+    public const int TreeLooks = 6, GiftWraps = 5;
+    const int SantaFrames = 24;
+    const float SantaLoop = 4.5f;            // radians per second of the sleigh's bobbing; the deer gallops twice as fast
+    const float SantaArt = 0.62f;            // logical pixels per drawing unit of the sleigh
+    static readonly SpriteSheet santaArt = new("santa.png", 4, 320, 184, 157.5f, 161.2f);
+    static readonly SpriteSheet treeArt = new("trees.png", 6, 280, 420, 140, 412);
+    static readonly SpriteSheet giftArt = new("gifts.png", 5, 84, 84, 42, 76);
+    const float GiftArtSize = 28;            // width of the drawn box at scale 1
+
+    // Fairy lights on a tree: (x, y) from the bottom of the trunk
+    static readonly (float x, float y)[] treeLights =
     {
-        float x = tr.X * s;
-        float y0 = baseY * s;
-        float z = tr.Size * s;
+        (-40, -16), (-24, -12), (-4, -10), (20, -12), (40, -17), (-30, -50),
+        (-8, -46), (14, -47), (31, -52), (-18, -84), (2, -82), (19, -86),
+    };
+    static readonly (float w, float h)[] treeShape = { (1, 1), (0.8f, 1.16f), (1.08f, 0.8f) };   // classic, tall, stocky
 
-        // trunk
-        RoundRect(buf, bw, bh, x, y0 - 10 * z, 4.5f * z, 10 * z, 2 * z, 0, 0, 0, 0.36f, 0.22f, 0.12f);
-
-        // five overlapping tiers, drawn bottom-up so each tier overlaps the one below
-        void Tier(float apexY, float baseOff, float halfW, float r, float g, float b)
+    // Snow heaped up in front of something standing in it, so it looks planted rather than pasted on.
+    // It follows the real height of the snow, so it fits on any slope. (x, halfW and heap in logical pixels)
+    static void Drift(uint* buf, int bw, int bh, Pile p, float x, float halfW, float heap, float s)
+    {
+        float baseY = p.TopY * s;
+        int px0 = Math.Max(0, (int)MathF.Floor((x - halfW) * s)), px1 = Math.Min(bw - 1, (int)MathF.Ceiling((x + halfW) * s));
+        for (int px = px0; px <= px1; px++)
         {
-            float ay = y0 + apexY * z, by = y0 + baseOff * z;
-            // dark underside, then the lit face shifted left so a shadow rim stays on the right
-            Triangle(buf, bw, bh, x, ay, x - halfW * z, by, x + halfW * z, by, r * 0.60f, g * 0.60f, b * 0.60f);
-            Triangle(buf, bw, bh, x - 1.5f * z, ay, x - halfW * z, by - 1 * z, x + halfW * 0.88f * z, by - 1 * z, r, g, b);
-            // lacy branch tips hanging below the edge
-            int tips = Math.Max(4, (int)(halfW / 2.6f));
-            for (int k = 0; k <= tips; k++)
-            {
-                float u = k / (float)tips;
-                Circle(buf, bw, bh, x - halfW * z + 2 * halfW * z * u, by + 1.1f * z,
-                       (2.7f - 1.2f * MathF.Abs(u - 0.5f)) * z, r * 0.78f, g * 0.78f, b * 0.78f, 0.95f);
-            }
-            // snow blanket on both slopes (light comes from the left, so the left side is brighter)
-            float mxL = x - halfW * 0.52f * z, mxR = x + halfW * 0.52f * z, my = (ay + by) * 0.5f;
-            Line(buf, bw, bh, x, ay, mxL, my, 2.3f * z, 0.97f, 0.99f, 1f, 0.95f);
-            Line(buf, bw, bh, mxL, my, x - halfW * 0.96f * z, by - 1.5f * z, 1.4f * z, 0.97f, 0.99f, 1f, 0.92f);
-            Line(buf, bw, bh, x, ay, mxR, my, 2.3f * z, 0.94f, 0.97f, 1f, 0.80f);
-            Line(buf, bw, bh, mxR, my, x + halfW * 0.88f * z, by - 1.5f * z, 1.4f * z, 0.94f, 0.97f, 1f, 0.75f);
-            Circle(buf, bw, bh, x, ay + 0.5f * z, 2.4f * z, 0.97f, 0.99f, 1f, 0.95f);
+            float lx = (px + 0.5f) / s, u = (lx - p.MinX) / Cfg.ColW - 0.5f, e = (lx - x) / halfW;
+            int c = (int)MathF.Floor(u);
+            int ca = Math.Clamp(c, 0, p.Count - 1), cb = Math.Clamp(c + 1, 0, p.Count - 1);
+            if (p.Occ[u - c < 0.5f ? ca : cb]) continue;
+            float k = MathF.Max(0, 1 - e * e);
+            float top = baseY - (p.H[ca] + (p.H[cb] - p.H[ca]) * (u - c) + heap * k * k * (1 + 0.25f * MathF.Sin(e * 7))) * s;
+            int yTop = (int)MathF.Floor(top);
+            for (int y = Math.Max(0, yTop); y < Math.Min(bh, (int)MathF.Ceiling(baseY)); y++)
+                Blend(buf + (long)y * bw + px, y == yTop ? 1 - (top - yTop) : 1, 1, 1, 1);
         }
-        Tier(-52, -6, 41, 0.05f, 0.30f, 0.13f);
-        Tier(-76, -32, 33, 0.06f, 0.34f, 0.15f);
-        Tier(-97, -56, 26, 0.07f, 0.38f, 0.16f);
-        Tier(-116, -78, 19, 0.08f, 0.43f, 0.18f);
-        Tier(-133, -99, 12, 0.10f, 0.48f, 0.20f);
-
-        // golden garland zigzagging down the tree with small warm lights on its corners
-        (float dx, float dy)[] gar = { (6, -112), (-14, -93), (16, -72), (-18, -51), (22, -31), (-24, -12) };
-        for (int k = 0; k < gar.Length - 1; k++)
-            Line(buf, bw, bh, x + gar[k].dx * z, y0 + gar[k].dy * z,
-                 x + gar[k + 1].dx * z, y0 + gar[k + 1].dy * z, 1.2f * z, 0.99f, 0.80f, 0.28f, 0.9f);
-        for (int k = 0; k < gar.Length; k++)
-        {
-            float a = 0.6f + 0.4f * MathF.Sin(t * 2.6f + tr.Seed * 0.7f + k * 1.9f);
-            float gx = x + gar[k].dx * z, gy = y0 + gar[k].dy * z;
-            Glow(buf, bw, bh, gx, gy, 4.5f * z, 0.30f * a, 1f, 0.85f, 0.4f);
-            Circle(buf, bw, bh, gx, gy, 1.5f * z, 1f, 0.92f, 0.55f, 0.6f + 0.4f * a);
-        }
-
-        // twinkling baubles with a little white shine
-        (float dx, float dy, float rr)[] orn =
-        {
-            (-20, -14, 2.6f), (17, -20, 2.3f), (0, -30, 2.6f), (-25, -42, 2.3f), (23, -46, 2.5f),
-            (-9, -54, 2.2f), (12, -64, 2.4f), (-14, -72, 2.2f), (4, -83, 2.3f), (-6, -97, 2.0f), (6, -110, 1.8f),
-        };
-        var palette = LightString.Colors;
-        for (int k = 0; k < orn.Length; k++)
-        {
-            var c = palette[Math.Abs(tr.Seed + k * 3) % palette.Length];
-            float a = 0.72f + 0.28f * MathF.Sin(t * 2.2f + tr.Seed * 0.01f + k * 1.7f);
-            float cx = x + orn[k].dx * z, cy = y0 + orn[k].dy * z, cr = orn[k].rr * z;
-            Glow(buf, bw, bh, cx, cy, 5.5f * z, 0.22f * a, c.r, c.g, c.b);
-            Circle(buf, bw, bh, cx, cy, cr, c.r, c.g, c.b, 0.55f + 0.45f * a);
-            Circle(buf, bw, bh, cx - cr * 0.32f, cy - cr * 0.32f, cr * 0.3f, 1f, 1f, 1f, 0.65f);
-        }
-
-        // five-pointed golden star on top with sparkle rays
-        float starY = y0 - 143 * z;
-        float tw = 0.7f + 0.3f * MathF.Sin(t * 2.1f + tr.Seed);
-        Glow(buf, bw, bh, x, starY, 17 * z, 0.40f * tw, 1f, 0.86f, 0.35f);
-        Glow(buf, bw, bh, x, starY, 7 * z, 0.50f * tw, 1f, 0.93f, 0.55f);
-        float R = 8 * z, ri = 3.1f * z;
-        for (int k = 0; k < 5; k++)
-        {
-            float a = -MathF.PI / 2 + k * 2 * MathF.PI / 5;
-            float a1 = a - MathF.PI / 5, a2 = a + MathF.PI / 5;
-            Triangle(buf, bw, bh,
-                     x + MathF.Cos(a) * R, starY + MathF.Sin(a) * R,
-                     x + MathF.Cos(a1) * ri, starY + MathF.Sin(a1) * ri,
-                     x + MathF.Cos(a2) * ri, starY + MathF.Sin(a2) * ri,
-                     1f, 0.87f, 0.30f);
-        }
-        Line(buf, bw, bh, x, starY - 16 * z, x, starY - 9 * z, 1.1f * z, 1f, 0.9f, 0.5f, 0.55f * tw);
-        Line(buf, bw, bh, x, starY + 9 * z, x, starY + 16 * z, 1.1f * z, 1f, 0.9f, 0.5f, 0.55f * tw);
-        Line(buf, bw, bh, x - 16 * z, starY, x - 9 * z, starY, 1.1f * z, 1f, 0.9f, 0.5f, 0.55f * tw);
-        Line(buf, bw, bh, x + 9 * z, starY, x + 16 * z, starY, 1.1f * z, 1f, 0.9f, 0.5f, 0.55f * tw);
     }
 
-    // Wrapping-paper colors for the presents Santa drops
-    public static readonly (float r, float g, float b)[] GiftColors =
+    // A snowy Christmas tree along the bottom of the screen: the picture, on top the parts that move
+    // (twinkling fairy lights and a glowing star), and the snow it stands in.
+    public static void Tree(uint* buf, int bw, int bh, XmasTree tr, Pile ground, float t, float s)
     {
-        (0.86f, 0.16f, 0.20f),   // red
-        (0.16f, 0.45f, 0.86f),   // blue
-        (0.95f, 0.55f, 0.13f),   // orange
-        (0.18f, 0.62f, 0.34f),   // green
-        (0.86f, 0.32f, 0.62f),   // pink
-    };
+        float x = tr.X * s, y0 = ground.TopY * s, z = tr.Size * 0.8f * s;
+        treeArt.Draw(buf, bw, bh, tr.Look, x, y0, z, still: true);
 
-    // A present: colored box with a lid, a gold ribbon cross, a bow, and the occasional
-    // sparkle once it has landed, so it invites a click.
-    public static void GiftBox(uint* buf, int bw, int bh, Gift g, float t, float s)
-    {
-        float cx = g.X * s, cy = g.Y * s, w = g.Size * s, h = g.Size * 0.92f * s;
-        var (r, gr, b) = GiftColors[g.Color % GiftColors.Length];
-        // soft shadow where it sits
-        Circle(buf, bw, bh, cx, cy + h * 0.55f, w * 0.55f, 0.40f, 0.46f, 0.58f, 0.22f);
-        // box + slightly wider lid
-        RoundRect(buf, bw, bh, cx, cy, w / 2, h / 2, 2 * s, 0, 0, 0, r, gr, b);
-        RoundRect(buf, bw, bh, cx, cy - h * 0.26f, w * 0.57f, h * 0.17f, 1.6f * s, 0, 0, 0,
-                  MathF.Min(1, r * 1.15f), MathF.Min(1, gr * 1.15f), MathF.Min(1, b * 1.15f));
-        // gold ribbon cross + bow
-        Line(buf, bw, bh, cx, cy - h * 0.4f, cx, cy + h / 2, 2.1f * s, 0.99f, 0.82f, 0.30f);
-        Line(buf, bw, bh, cx - w / 2, cy + h * 0.08f, cx + w / 2, cy + h * 0.08f, 2.1f * s, 0.99f, 0.82f, 0.30f);
-        Circle(buf, bw, bh, cx - 2.7f * s, cy - h * 0.5f - 1.2f * s, 2.3f * s, 0.99f, 0.82f, 0.30f, 0.95f);
-        Circle(buf, bw, bh, cx + 2.7f * s, cy - h * 0.5f - 1.2f * s, 2.3f * s, 0.99f, 0.82f, 0.30f, 0.95f);
-        Circle(buf, bw, bh, cx, cy - h * 0.5f - 1.0f * s, 1.6f * s, 1f, 0.90f, 0.45f);
-        // a little shine on the corner
-        Circle(buf, bw, bh, cx - w * 0.24f, cy - h * 0.20f, 1.3f * s, 1f, 1f, 1f, 0.45f);
-        if (g.Landed)
+        var (w, h) = treeShape[tr.Look % treeShape.Length];
+        Glow(buf, bw, bh, x, y0 - 156 * h * z, 26 * z, 0.34f + 0.10f * MathF.Sin(t * 2 + tr.Seed), 1f, 0.84f, 0.43f);
+        for (int k = 0; k < treeLights.Length; k++)
         {
-            float a = MathF.Sin(t * 1.8f + g.Phase);
-            if (a > 0.86f)
-                Glow(buf, bw, bh, cx + w * 0.45f, cy - h * 0.52f, 5 * s, (a - 0.86f) / 0.14f * 0.7f, 1f, 0.95f, 0.7f);
+            float a = 0.35f + 0.65f * MathF.Max(0, MathF.Sin(t * 2.4f + k * 1.9f + tr.Seed));
+            float lx = x + treeLights[k].x * w * z, ly = y0 + treeLights[k].y * h * z;
+            Glow(buf, bw, bh, lx, ly, 7 * z, 0.5f * a, 1f, 0.80f, 0.43f);
+            Circle(buf, bw, bh, lx, ly, 1.9f * z, 1f, 0.94f, 0.77f, 0.5f + 0.5f * a);
         }
+        Drift(buf, bw, bh, ground, tr.X, 34 * tr.Size, 7 * tr.Size, s);
+    }
+
+    // A present: once landed it sits a little way into the snow, and sparkles now and then to invite a click
+    public static void GiftBox(uint* buf, int bw, int bh, Gift g, Pile ground, float t, float s)
+    {
+        float bottom = g.Y + g.Size * 0.5f;
+        if (g.Landed) bottom = MathF.Min(bottom + 3, ground.TopY);   // sink in a little, but never through the ground
+        giftArt.Draw(buf, bw, bh, g.Wrap, g.X * s, bottom * s, g.Size / GiftArtSize * s, still: g.Landed);
+        if (!g.Landed) return;
+        Drift(buf, bw, bh, ground, g.X, g.Size * 0.85f, 3.5f, s);
+        float a = MathF.Sin(t * 1.8f + g.Phase);
+        if (a > 0.86f)
+            Glow(buf, bw, bh, (g.X + g.Size * 0.45f) * s, (bottom - g.Size * 0.85f) * s, 7 * s, (a - 0.86f) / 0.14f * 0.8f, 1f, 0.95f, 0.7f);
     }
 
     // Firework sparks: glowing dots that fade out, faster ones leave a short streak
@@ -1661,88 +1604,21 @@ unsafe static class Render
     }
 
     // Santa in a sleigh pulled by a red-nosed reindeer, flying across the sky.
-    // (x, y) anchors the sleigh runners; dir is +1 facing right, -1 facing left.
+    // (x, y) is the middle of the sleigh's runners and the deer; dir is +1 facing right, -1 facing left.
     public static void Santa(uint* buf, int bw, int bh, float x, float y, int dir, float t, float moving, float s)
     {
-        float FX(float dx) => (x + dx * dir) * s;
-        float FY(float dy) => (y + dy) * s;
-        float L(float v) => v * s;
-        float bob = moving * MathF.Sin(t * 12) * 0.9f;
-
-        // --- reindeer (ahead of the sleigh) ---
-        float sw = moving * MathF.Sin(t * 14) * 2.6f;
-        float rxb = 48, ryb = -18 + bob * 0.6f;
-        float legTop = ryb + 5;
-        float[] legX = { 39f, 44f, 53f, 58f };
-        float[] legS = { -sw, sw, sw, -sw };
-        for (int k = 0; k < 4; k++)
-            Line(buf, bw, bh, FX(legX[k]), FY(legTop), FX(legX[k] + legS[k]), FY(-0.5f), L(2.2f), 0.35f, 0.21f, 0.11f);
-        Circle(buf, bw, bh, FX(34.5f), FY(ryb - 3), L(2.2f), 0.93f, 0.92f, 0.88f);      // tail
-        RoundRect(buf, bw, bh, FX(rxb), FY(ryb), L(12.5f), L(6.6f), L(6.2f), 0, 0, 0, 0.58f, 0.35f, 0.18f);
-        // neck + head + snout
-        Line(buf, bw, bh, FX(rxb + 8), FY(ryb - 3), FX(rxb + 13), FY(ryb - 9), L(5.5f), 0.58f, 0.35f, 0.18f);
-        float hy = ryb - 10 + bob * 0.5f;
-        Circle(buf, bw, bh, FX(rxb + 13.5f), FY(hy), L(5.2f), 0.58f, 0.35f, 0.18f);
-        Circle(buf, bw, bh, FX(rxb + 17.2f), FY(hy + 1.8f), L(3.1f), 0.66f, 0.43f, 0.24f);
-        // glowing red nose, eye, antlers
-        float nx = FX(rxb + 19.9f), ny = FY(hy + 1.6f);
-        Glow(buf, bw, bh, nx, ny, L(7f), 0.35f, 1f, 0.15f, 0.12f);
-        Circle(buf, bw, bh, nx, ny, L(1.9f), 0.98f, 0.16f, 0.14f);
-        Circle(buf, bw, bh, FX(rxb + 14.6f), FY(hy - 1.2f), L(0.75f), 0.08f, 0.08f, 0.08f);
-        void Antler(float ax, float ay)
-        {
-            Line(buf, bw, bh, FX(ax), FY(ay), FX(ax - 2.5f * dir), FY(ay - 6), L(1.5f), 0.38f, 0.24f, 0.13f);
-            Line(buf, bw, bh, FX(ax - 1.2f * dir), FY(ay - 3.2f), FX(ax - 4.2f * dir), FY(ay - 4.6f), L(1.3f), 0.38f, 0.24f, 0.13f);
-            Line(buf, bw, bh, FX(ax - 1.2f * dir), FY(ay - 3.2f), FX(ax + 1.6f * dir), FY(ay - 5.4f), L(1.3f), 0.38f, 0.24f, 0.13f);
-        }
-        Antler(rxb + 11.5f, hy - 4.5f);
-        Antler(rxb + 15.5f, hy - 4.0f);
-        // harness + golden bell
-        Line(buf, bw, bh, FX(15), FY(-13), FX(36), FY(ryb - 1), L(1.3f), 0.45f, 0.12f, 0.10f);
-        Circle(buf, bw, bh, FX(27), FY(-15.5f), L(1.6f), 0.98f, 0.80f, 0.25f);
-
-        // --- sleigh ---
-        // runners: blade with a curled front
-        Line(buf, bw, bh, FX(-27), FY(-1.2f), FX(19), FY(-1.2f), L(2.3f), 0.42f, 0.14f, 0.10f);
-        Line(buf, bw, bh, FX(19), FY(-1.2f), FX(24), FY(-3.4f), L(2.3f), 0.42f, 0.14f, 0.10f);
-        Line(buf, bw, bh, FX(24), FY(-3.4f), FX(23.5f), FY(-7.5f), L(2.2f), 0.42f, 0.14f, 0.10f);
-        Line(buf, bw, bh, FX(-27), FY(-1.2f), FX(-29), FY(-4.2f), L(2.0f), 0.42f, 0.14f, 0.10f);
-        Line(buf, bw, bh, FX(-15), FY(-1.2f), FX(-13), FY(-9), L(1.7f), 0.34f, 0.20f, 0.10f);
-        Line(buf, bw, bh, FX(7), FY(-1.2f), FX(6), FY(-9), L(1.7f), 0.34f, 0.20f, 0.10f);
-        // red body with gold trim + seat back
-        RoundRect(buf, bw, bh, FX(-4), FY(-15.5f), L(20), L(7), L(5.5f), 0, 0, 0, 0.82f, 0.11f, 0.12f);
-        RoundRect(buf, bw, bh, FX(-4), FY(-12.0f), L(19), L(1.3f), L(1.3f), 0, 0, 0, 0.96f, 0.78f, 0.24f);
-        RoundRect(buf, bw, bh, FX(-23.5f), FY(-23 + bob * 0.3f), L(4.6f), L(9.5f), L(3.5f), 0, 0, 0, 0.82f, 0.11f, 0.12f);
-        // sack of gifts behind Santa
-        Circle(buf, bw, bh, FX(-18), FY(-27.5f + bob * 0.4f), L(6.2f), 0.62f, 0.40f, 0.20f);
-        Circle(buf, bw, bh, FX(-18), FY(-33.2f + bob * 0.4f), L(2.1f), 0.96f, 0.78f, 0.24f);
-        // Santa's body, belt and arm holding the reins
-        float sy = bob * 0.5f;
-        Circle(buf, bw, bh, FX(-5), FY(-22.5f + sy), L(7.6f), 0.82f, 0.11f, 0.12f);
-        Line(buf, bw, bh, FX(-12), FY(-22.2f + sy), FX(2.2f), FY(-22.2f + sy), L(1.9f), 0.10f, 0.10f, 0.12f);
-        Circle(buf, bw, bh, FX(-5), FY(-22.2f + sy), L(1.7f), 0.96f, 0.78f, 0.24f);
-        Line(buf, bw, bh, FX(0), FY(-22 + sy), FX(9.5f), FY(-18.5f + sy), L(2.6f), 0.82f, 0.11f, 0.12f);
-        Circle(buf, bw, bh, FX(10.5f), FY(-18.2f + sy), L(1.7f), 1f, 0.85f, 0.71f);
-        // head, beard, eye, nose
-        float hx = -5.5f, hyy = -31.5f + sy;
-        Circle(buf, bw, bh, FX(hx), FY(hyy), L(5.1f), 1f, 0.85f, 0.71f);
-        Circle(buf, bw, bh, FX(hx + 1.8f), FY(hyy + 2.6f), L(4.3f), 0.96f, 0.97f, 1f);
-        Circle(buf, bw, bh, FX(hx - 2.2f), FY(hyy + 3.0f), L(3.1f), 0.96f, 0.97f, 1f);
-        Circle(buf, bw, bh, FX(hx + 2.4f), FY(hyy - 0.8f), L(0.7f), 0.08f, 0.08f, 0.08f);
-        Circle(buf, bw, bh, FX(hx + 4.4f), FY(hyy + 1.0f), L(1.35f), 0.95f, 0.62f, 0.52f);
-        // red hat with white brim and pom-pom
-        RoundRect(buf, bw, bh, FX(hx - 0.6f), FY(hyy - 4.0f), L(5.8f), L(1.7f), L(1.6f), 0, 0, 0, 0.97f, 0.98f, 1f);
-        Triangle(buf, bw, bh, FX(hx - 5.5f), FY(hyy - 4.6f), FX(hx + 4.4f), FY(hyy - 4.6f), FX(hx - 8.5f), FY(hyy - 12.5f), 0.82f, 0.11f, 0.12f);
-        Circle(buf, bw, bh, FX(hx - 8.8f), FY(hyy - 13.0f), L(1.9f), 0.97f, 0.98f, 1f);
-
-        // a faint magical trail trailing behind while flying
+        // a faint magical trail behind the sleigh while flying
         if (moving > 0.25f)
             for (int k = 1; k <= 3; k++)
-            {
-                float u = 1 - k / 4f;
-                Glow(buf, bw, bh, FX(-30 - k * 15), FY(-16 + k * 3), (3.6f - k * 0.7f) * s,
-                     0.15f * moving * u, 1f, 0.92f, 0.55f);
-            }
+                Glow(buf, bw, bh, (x - dir * (66 + k * 15)) * s, (y - 14 + k * 3) * s, (6.5f - k) * s,
+                     0.30f * moving * (1 - k / 4f), 1f, 0.88f, 0.55f);
+
+        float loop = t * SantaLoop % MathF.Tau;
+        int frame = Math.Min(SantaFrames - 1, (int)(loop / MathF.Tau * SantaFrames));
+        santaArt.Draw(buf, bw, bh, frame, x * s, y * s, s, flip: dir < 0);
+        // the nose glows
+        float bob = MathF.Sin(2 * MathF.Tau * frame / SantaFrames) * 1.6f;
+        Glow(buf, bw, bh, (x + dir * 118 * SantaArt) * s, (y + (bob - 77) * SantaArt) * s, 11 * s, 0.38f, 1f, 0.30f, 0.26f);
     }
 
     static readonly List<Snowball> drawOrder = new();
@@ -1754,14 +1630,14 @@ unsafe static class Render
         foreach (var f in w.Flakes) if (!f.Clump && f.Layer < 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, s);
         Pile(buf, bw, bh, w.Ground, s);
-        if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground.TopY, w.Time, s);
+        if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s);
         foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
         // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
         drawOrder.Clear();
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
         drawOrder.Sort((a, b) => a.Dragging != b.Dragging ? (a.Dragging ? 1 : -1) : b.Y.CompareTo(a.Y));
         foreach (var b in drawOrder) Ball(buf, bw, bh, b, s);
-        foreach (var g in w.Gifts) GiftBox(buf, bw, bh, g, w.Time, s);
+        foreach (var g in w.Gifts) GiftBox(buf, bw, bh, g, w.Ground, w.Time, s);
         if (w.SleighOn)
             Santa(buf, bw, bh, w.SleighX, w.SleighY, w.SleighDir, w.Time,
                   Math.Clamp(MathF.Sqrt(w.SleighVx * w.SleighVx + w.SleighVy * w.SleighVy) / 140f, 0, 1), s);

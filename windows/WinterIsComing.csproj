@@ -11,4 +11,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="art\*.png" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>
