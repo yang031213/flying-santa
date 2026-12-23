@@ -58,6 +58,8 @@ static class Cfg
     public const int MaxGifts = 14;                // oldest presents on the ground vanish first
     public const float SurpriseGlowSec = 5;        // how long the trees shine after a "lights" present
     public const int MaxSnowmen = 4;               // presents stop bringing snowmen when this many are standing
+    public const float StrandPullSec = 2.4f;       // time it takes to pull a light string across the screen
+    public const float StrandBulbs = 44;           // distance between the little lights on it
     public const int MaxParticles = 520;           // firework sparks on screen at once
 }
 
@@ -346,6 +348,8 @@ sealed class SnowWorld
     public readonly List<Snowball> Balls = new();
     public readonly Dictionary<long, LightString> Lights = new();
     public bool LightsOn;
+    public bool StrandsOn;            // the plain light strings across the whole screen
+    public float StrandsUp;           // seconds since they were switched on
     Snowball activeBall, dragBall;
     float dragTx, dragTy, dragOx, dragOy, dragVx, dragVy;
     float lastMx = float.NaN;
@@ -549,6 +553,7 @@ sealed class SnowWorld
         for (int i = later.Count - 1; i >= 0; i--)
             if (t >= later[i].at) { var run = later[i].run; later.RemoveAt(i); run(); }
         StepParticles(dt);
+        StrandsUp = StrandsOn ? StrandsUp + dt : 0;
         UpdateLights();
     }
 
@@ -1754,6 +1759,52 @@ unsafe static class Render
         }
     }
 
+    // Plain light strings from the left edge of the screen to the right: a thin wire each, with small warm lights
+    // that slowly breathe. Height at the left and right edge, droop (all in logical pixels), number of arcs.
+    public static readonly (float left, float right, float sag, int arcs)[] Strands =
+    {
+        (10, 26, 44, 3), (52, 14, 62, 2), (24, 70, 88, 1),
+    };
+
+    public static float StrandY(int i, float x, float w)
+    {
+        var (left, right, sag, arcs) = Strands[i];
+        float u = Math.Clamp(x / w, 0, 1), f = u * arcs - MathF.Floor(u * arcs);
+        return left + (right - left) * u + sag * 4 * f * (1 - f);
+    }
+
+    /// How far string i has been pulled across, one after another from left to right
+    public static float StrandEnd(int i, float up, float w)
+    {
+        float k = 1 - Math.Clamp((up - i * 0.4f) / Cfg.StrandPullSec, 0, 1);
+        return w * (1 - k * k);
+    }
+
+    public static void LightStrands(uint* buf, int bw, int bh, SnowWorld world, float s)
+    {
+        float w = world.W, t = world.Time, half = MathF.Max(0.5f, 0.55f * s);
+        for (int i = 0; i < Strands.Length; i++)
+        {
+            float end = StrandEnd(i, world.StrandsUp, w);
+            // the wire, column by column (it is never steep), with soft edges
+            for (int px = 0; px < Math.Min(bw, (int)(end * s)); px++)
+            {
+                float y = StrandY(i, (px + 0.5f) / s, w) * s;
+                for (int py = Math.Max(0, (int)(y - half)); py < bh && py < y + half; py++)
+                    Blend(buf + (long)py * bw + px, 0.6f * MathF.Min(1, MathF.Min(py + 1 - (y - half), y + half - py)), 0.16f, 0.18f, 0.17f);
+            }
+            int n = Math.Max(1, (int)(w / Cfg.StrandBulbs));
+            for (int k = 0; k < n; k++)
+            {
+                float x = (k + 0.25f + 0.25f * i) * w / n;
+                if (x > end) break;
+                float a = 0.72f + 0.28f * MathF.Sin(t * 0.9f + k * 2.4f + i * 1.3f), y = StrandY(i, x, w) + 2.5f;
+                Glow(buf, bw, bh, x * s, y * s, 9 * s, 0.34f * a, 1f, 0.76f, 0.36f);
+                Circle(buf, bw, bh, x * s, y * s, 1.7f * s, 1f, 0.86f, 0.55f, 0.9f * a);
+            }
+        }
+    }
+
     // --- illustrated sprites (see Sprites.cs and art/sprites.html)
     public const int TreeLooks = 6, GiftWraps = 5;
     const int SantaFrames = 24;
@@ -1886,6 +1937,7 @@ unsafe static class Render
         Pile(buf, bw, bh, w.Ground, s);
         if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s);
         foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s);
+        if (w.StrandsOn) LightStrands(buf, bw, bh, w, s);
         // Lower balls first, so a snowman's head sits in front of its body; a dragged ball goes on top
         drawOrder.Clear();
         foreach (var b in w.Balls) if (!b.Hidden) drawOrder.Add(b);
@@ -1957,7 +2009,7 @@ static unsafe class Program
     const uint MF_STRING = 0, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
     const int CMD_PAUSE = 1, CMD_CLEAR = 2, CMD_QUIT = 3, CMD_LIGHTS = 4, CMD_GUIDE = 5,
-              CMD_SANTA = 6, CMD_TREES = 7,
+              CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8,
               CMD_LIGHT = 10, CMD_MEDIUM = 11, CMD_HEAVY = 12;
 
     // --- structs
@@ -2111,6 +2163,7 @@ static unsafe class Program
         world = new SnowWorld(bw / scale, bh / scale)
         {
             LightsOn = Setting("fairyLights"),     // lights are off by default
+            StrandsOn = Setting("lightStrings"),
             SleighOn = Setting("sleigh", true),    // trees and sleigh are on by default
             TreesOn = Setting("trees", true),
         };
@@ -2315,7 +2368,7 @@ static unsafe class Program
             "•  Presents land on your windows too; drag the window to shake them off\n" +
             "•  Click a tree to shake off its snow 🎄\n" +
             "•  Throw a snowball at Santa and see what happens…\n" +
-            "•  Hang fairy lights: tray icon → Fairy lights\n\n" +
+            "•  Hang fairy lights on your windows or across the whole screen: tray icon → Fairy lights\n\n" +
             "Find everything under the ❄ icon in the system tray (bottom right; click ^ if you don't see it).";
         MessageBoxW(IntPtr.Zero, text, "Welcome to WinterIsComing ❄", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
     }
@@ -2409,7 +2462,8 @@ static unsafe class Program
         AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 260 ? MF_CHECKED : 0), (UIntPtr)CMD_MEDIUM, "Medium");
         AppendMenuW(amount, MF_STRING | (Cfg.TargetFlakes == 500 ? MF_CHECKED : 0), (UIntPtr)CMD_HEAVY, "Heavy");
         AppendMenuW(menu, MF_POPUP, (UIntPtr)(ulong)amount.ToInt64(), "Snow amount");
-        AppendMenuW(menu, MF_STRING | (world.LightsOn ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHTS, "Fairy lights ✨");
+        AppendMenuW(menu, MF_STRING | (world.LightsOn ? MF_CHECKED : 0), (UIntPtr)CMD_LIGHTS, "Fairy lights on windows ✨");
+        AppendMenuW(menu, MF_STRING | (world.StrandsOn ? MF_CHECKED : 0), (UIntPtr)CMD_STRANDS, "Fairy lights across the screen ✨");
         AppendMenuW(menu, MF_STRING | (world.SleighOn ? MF_CHECKED : 0), (UIntPtr)CMD_SANTA, "Flying Santa 🎅");
         AppendMenuW(menu, MF_STRING | (world.TreesOn ? MF_CHECKED : 0), (UIntPtr)CMD_TREES, "Christmas trees 🎄");
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CLEAR, "Clear snow");
@@ -2433,6 +2487,10 @@ static unsafe class Program
             case CMD_LIGHTS:
                 world.LightsOn = !world.LightsOn;
                 SaveSetting("fairyLights", world.LightsOn);
+                break;
+            case CMD_STRANDS:
+                world.StrandsOn = !world.StrandsOn;
+                SaveSetting("lightStrings", world.StrandsOn);
                 break;
             case CMD_SANTA:
                 world.SleighOn = !world.SleighOn;
