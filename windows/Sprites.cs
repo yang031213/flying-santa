@@ -16,7 +16,22 @@ sealed class Sprite
 {
     public readonly int W, H;
     public readonly uint[] Px;
-    public Sprite(int w, int h, uint[] px) { W = w; H = h; Px = px; }
+    public int X0, Y0, X1, Y1;           // everything outside this box is see-through, so there is nothing to draw
+    public Sprite(int w, int h, uint[] px) { W = X1 = w; H = Y1 = h; Px = px; }
+
+    public Sprite Trim()
+    {
+        (X0, Y0, X1, Y1) = (W, H, 0, 0);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                if (Px[y * W + x] == 0) continue;
+                X0 = Math.Min(X0, x); X1 = Math.Max(X1, x + 1);
+                Y0 = Math.Min(Y0, y); Y1 = Math.Max(Y1, y + 1);
+            }
+        if (X1 == 0) X0 = Y0 = 0;
+        return this;
+    }
 }
 
 // A PNG with a grid of equally sized pictures. (AnchorX, AnchorY) is the point of a cell that is
@@ -84,7 +99,7 @@ sealed class SpriteSheet
                 for (int c = 0; c < 4; c++) q |= (uint)(sum[c] / total + 0.5f) << (c * 8);
                 px[y * w + x] = q;
             }
-        return new Sprite(w, h, px);
+        return new Sprite(w, h, px).Trim();
     }
 
     // Blend four neighboring pixels (weights add up to 256), two color channels at a time
@@ -116,10 +131,11 @@ sealed class SpriteSheet
         {
             uint* s = src;
             uint At(int x, int y) => (uint)x < (uint)W && (uint)y < (uint)H ? s[y * W + (flip ? W - 1 - x : x)] : 0;
-            for (int y = Math.Max(0, -iy); y <= H && iy + y < bh; y++)
+            int xa = flip ? W - sp.X1 : sp.X0, xb = flip ? W - sp.X0 : sp.X1;
+            for (int y = Math.Max(sp.Y0, -iy); y <= sp.Y1 && iy + y < bh; y++)
             {
                 uint* row = buf + (long)(iy + y) * bw + ix;
-                for (int x = Math.Max(0, -ix); x <= W && ix + x < bw; x++)
+                for (int x = Math.Max(xa, -ix); x <= xb && ix + x < bw; x++)
                     Over(row + x, w00 == 256 ? At(x, y) : Mix(At(x, y), At(x - 1, y), At(x, y - 1), At(x - 1, y - 1), w00, w10, w01, w11));
             }
         }
@@ -133,7 +149,7 @@ sealed class SpriteSheet
         float x0 = float.MaxValue, y0 = x0, x1 = float.MinValue, y1 = x1;
         for (int c = 0; c < 4; c++)      // where the corners end up
         {
-            float u = (c & 1) * W - ax, v = ((c >> 1) * H - ay) * tall;
+            float u = ((c & 1) == 0 ? sp.X0 - 1 : sp.X1 + 1) - ax, v = ((c >> 1 == 0 ? sp.Y0 - 1 : sp.Y1 + 1) - ay) * tall;
             float x = px + side * (u * cs - v * sn), y = py + u * sn + v * cs;
             x0 = MathF.Min(x0, x); x1 = MathF.Max(x1, x); y0 = MathF.Min(y0, y); y1 = MathF.Max(y1, y);
         }
@@ -154,9 +170,17 @@ sealed class SpriteSheet
                     float u = dx * cs + dy * sn + ax - 0.5f, v = (dy * cs - dx * sn) / tall + ay - 0.5f;
                     if (u <= -1 || v <= -1 || u >= W || v >= H) continue;
                     int iu = (int)MathF.Floor(u), iv = (int)MathF.Floor(v);
+                    uint a, b, c, d;
+                    if (iu >= 0 && iv >= 0 && iu < W - 1 && iv < H - 1)
+                    {
+                        uint* q = s + iv * W + iu;
+                        (a, b, c, d) = (q[0], q[1], q[W], q[W + 1]);
+                    }
+                    else (a, b, c, d) = (At(iu, iv), At(iu + 1, iv), At(iu, iv + 1), At(iu + 1, iv + 1));
+                    if ((a | b | c | d) == 0) continue;
                     uint fx = (uint)((u - iu) * 256), fy = (uint)((v - iv) * 256);
                     uint w11 = fx * fy >> 8, w10 = fx - w11, w01 = fy - w11;
-                    Over(row + x, Mix(At(iu, iv), At(iu + 1, iv), At(iu, iv + 1), At(iu + 1, iv + 1), 256 - w10 - w01 - w11, w10, w01, w11));
+                    Over(row + x, Mix(a, b, c, d, 256 - w10 - w01 - w11, w10, w01, w11));
                 }
             }
         }

@@ -179,6 +179,7 @@ sealed class Snowball
     public Pile Pile;              // the surface it rests on (null while falling, dragged or stacked)
     public Snowball Below;         // the ball it is stacked on (snowman), if any
     public bool Falling, Dragging, Hidden;
+    public Pal By;                 // the little friend who threw it
     public int Decor;              // 0 = plain, 1 = snowman head, 2 = snowman body
     public readonly Speck[] Specks;
 
@@ -227,6 +228,7 @@ sealed class Gift
     public bool Hidden;               // behind a window in front
     public Pile Ignore;               // just shaken off this window: don't land right back on it
     public float IgnoreUntil;
+    public float ShakenUntil;         // a little friend is opening it
     public float Phase = Rnd.F(0, 6.28f);
 }
 
@@ -449,6 +451,7 @@ sealed partial class SnowWorld
         Hat = null;
         activeBall = dragBall = null;
         sleighDrag = false;
+        StopPlaying();
     }
 
     // MARK: Flake pool
@@ -573,7 +576,7 @@ sealed partial class SnowWorld
         StepHat(dt);
         StepGifts(dt);
         StepTrees(dt);
-        StepPals(dt);
+        StepPals(dt, mx, my);
         for (int i = later.Count - 1; i >= 0; i--)
             if (t >= later[i].at) { var run = later[i].run; later.RemoveAt(i); run(); }
         StepParticles(dt);
@@ -775,6 +778,7 @@ sealed partial class SnowWorld
     {
         ShowOn = true;
         ShowTime = -countdown;
+        midnightCall = false;
         nextRocket = 0;
     }
 
@@ -782,6 +786,7 @@ sealed partial class SnowWorld
     {
         if (!ShowOn) return;
         ShowTime += dt;
+        PalsAtMidnight();
         if (ShowTime < 0) return;
         if (ShowTime >= Cfg.GreetingSec) { ShowOn = false; return; }
         if (ShowTime >= Cfg.ShowSec) return;
@@ -1181,10 +1186,10 @@ sealed partial class SnowWorld
 
     /// The overlay normally lets every click through. Only while the mouse is over a snowball (or dragging one)
     /// does it catch clicks, so you can grab the ball without clicking the window underneath. The same goes for
-    /// presents, and for Santa once the mouse has rested on him a moment (he flies past all the time).
+    /// presents, and for Santa and the little friends once the mouse has rested on them a moment.
     public bool WantsMouse(float mx, float my) =>
-        dragBall != null || sleighDrag || BallAt(mx, my) != null ||
-        CanGrabSanta(mx, my) || GiftAt(mx, my) != null;
+        dragBall != null || sleighDrag || HeldPal != null || BallAt(mx, my) != null ||
+        CanGrabSanta(mx, my) || GiftAt(mx, my) != null || CanPickUp(mx, my);
 
     bool CanGrabSanta(float mx, float my) => SleighOn && santaHover >= Cfg.SantaGrabDelay && SantaHit(mx, my);
 
@@ -1230,7 +1235,12 @@ sealed partial class SnowWorld
             return true;
         }
         var b = BallAt(mx, my);
-        if (b == null) { Tap(mx, my); return false; }
+        if (b == null)
+        {
+            if (PickUp(mx, my)) return true;
+            Tap(mx, my);
+            return false;
+        }
         // Anything stacked on top of the grabbed ball tumbles off
         for (var a = Above(b); a != null;)
         {
@@ -1252,6 +1262,7 @@ sealed partial class SnowWorld
 
     public void MouseUp()
     {
+        if (HeldPal != null) { DropPal(); return; }
         if (sleighDrag)
         {
             sleighDrag = false;
@@ -1985,7 +1996,7 @@ unsafe static partial class Render
         if (g.Hidden) return;
         float bottom = g.Y + g.Size * 0.5f;
         if (g.Landed) bottom = MathF.Min(bottom + 3, g.On.TopY);   // sink in a little, but never through the surface
-        giftArt.Draw(buf, bw, bh, g.Wrap, g.X * s, bottom * s, g.Size / GiftArtSize * s, still: g.Landed);
+        giftArt.Draw(buf, bw, bh, g.Wrap, g.X * s, bottom * s, g.Size / GiftArtSize * s, still: g.Landed, angle: t < g.ShakenUntil ? 0.13f * MathF.Sin(t * 36) : 0);
         if (!g.Landed) return;
         Drift(buf, bw, bh, g.On, g.X, g.Size * 0.85f, 3.5f, s);
         float a = MathF.Sin(t * 1.8f + g.Phase);
@@ -2028,12 +2039,12 @@ unsafe static partial class Render
         new Span<uint>(buf, bw * bh).Clear();
         // far + middle flakes, then piles, trees, lights and snowballs, then near flakes and clumps on top
         foreach (var f in w.Flakes) if (!f.Clump && f.Layer < 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
-        if (w.Peeker != null) Friend(buf, bw, bh, w.Peeker, w.Time, s);      // the snow on the window's edge lies in front of it
+        foreach (var k in w.Pals) if (k.Peeks) Friend(buf, bw, bh, k, w.Time, s);      // the snow on the window's edge lies in front of it
         foreach (var p in w.Piles.Values) Pile(buf, bw, bh, p, s);
         Pile(buf, bw, bh, w.Ground, s);
         if (w.Meteor is { } star) ShootingStar(buf, bw, bh, star, s);
         if (w.TreesOn) foreach (var tr in w.Trees) Tree(buf, bw, bh, tr, w.Ground, w.Time, s, w.Gust, w.Night);
-        if (w.Stroller != null) Friend(buf, bw, bh, w.Stroller, w.Time, s);
+        foreach (var k in w.Pals) if (!k.Peeks && k != w.HeldPal) Friend(buf, bw, bh, k, w.Time, s);
         foreach (var ls in w.Lights.Values) Lights(buf, bw, bh, ls, w.Time, s, w.Night);
         if (w.StrandsOn) LightStrands(buf, bw, bh, w, s);
         if (w.ShowOn) Show(buf, bw, bh, w, s);
@@ -2057,6 +2068,7 @@ unsafe static partial class Render
             if (f.Crystal > 0) Crystal(buf, bw, bh, f, w.Time, s);
             else if (f.Clump || f.Layer == 2) Disc(buf, bw, bh, f.X * s, f.Y * s, f.Size * 1.1f * s, f.Alpha);
         Fireworks(buf, bw, bh, w.Particles, s);
+        InFront(buf, bw, bh, w, s);
     }
 
     static readonly SpriteSheet iconArt = new("icon.png", 1, 256, 256, 0, 0);
@@ -2117,7 +2129,7 @@ static unsafe class Program
     const uint MF_STRING = 0, MF_GRAYED = 1, MF_CHECKED = 8, MF_POPUP = 0x10, MF_SEPARATOR = 0x800;
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
     const int CMD_PAUSE = 1, CMD_CLEAR = 2, CMD_QUIT = 3, CMD_LIGHTS = 4, CMD_GUIDE = 5,
-              CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8, CMD_SHOW = 9, CMD_LANGUAGE = 13, CMD_PALS = 14,
+              CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8, CMD_SHOW = 9, CMD_LANGUAGE = 13, CMD_PALS = 14, CMD_CALL = 15,
               CMD_LIGHT = 10, CMD_MEDIUM = 11, CMD_HEAVY = 12;
 
     // --- structs
@@ -2514,7 +2526,7 @@ static unsafe class Program
             "•  He drops presents: click one, there are four different surprises inside 🎁\n" +
             "•  Presents land on your windows too; drag the window to shake them off\n" +
             "•  Click a tree to shake off its snow 🎄\n" +
-            (Render.HasPals ? "•  Little friends live on your windows: click one, drag its window, or throw a snowball at the pig 🐸\n" : "") +
+            (Render.HasPals ? "•  Little friends live on your windows: click one, stroke its head with the mouse, or pick it up and throw it 🐸\n•  Throw a snowball at the pig, and it throws one back\n•  Tray icon → Call all the little friends: all seven come out at once 🎉\n" : "") +
             "•  Throw a snowball at Santa and see what happens…\n" +
             "•  Hang fairy lights on your windows or across the whole screen: tray icon → Fairy lights\n" +
             "•  Leave it running on Christmas Eve: something happens at midnight 🎆\n\n" +
@@ -2529,7 +2541,7 @@ static unsafe class Program
             "•  他会丢礼物：点开看看，里面有四种惊喜 🎁\n" +
             "•  礼物也会落在窗口上，拖动窗口就能抖下来\n" +
             "•  点一下圣诞树，抖掉树上的雪 🎄\n" +
-            (Render.HasPals ? "•  窗口上住着小伙伴：点一下试试，拖走它的窗口，或者拿雪球砸黄猪 🐸\n" : "") +
+            (Render.HasPals ? "•  窗口上住着小伙伴：点一下，用鼠标来回摸摸头，或者按住拎起来甩出去 🐸\n•  拿雪球砸黄猪，它会砸回来\n•  托盘菜单里点“小伙伴全体集合”，七只一起跑出来 🎉\n" : "") +
             "•  拿雪球砸圣诞老人，看看会怎样……\n" +
             "•  挂灯串：可以挂在窗口上，也可以横跨整个屏幕，在托盘菜单里打开\n" +
             "•  平安夜让它一直开着，零点有惊喜 🎆\n\n" +
@@ -2633,6 +2645,7 @@ static unsafe class Program
         AppendMenuW(menu, MF_STRING | (world.SleighOn ? MF_CHECKED : 0), (UIntPtr)CMD_SANTA, Lang.T("Flying Santa 🎅", "圣诞老人 🎅"));
         AppendMenuW(menu, MF_STRING | (world.TreesOn ? MF_CHECKED : 0), (UIntPtr)CMD_TREES, Lang.T("Christmas trees 🎄", "圣诞树 🎄"));
         if (Render.HasPals) AppendMenuW(menu, MF_STRING | (world.PalsOn ? MF_CHECKED : 0), (UIntPtr)CMD_PALS, Lang.T("Little friends 🐸", "小伙伴 🐸"));
+        if (Render.HasPals) AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CALL, Lang.T("Call all the little friends 🎉", "小伙伴全体集合 🎉"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_SHOW, Lang.T("Preview the midnight show 🎆", "预览零点烟花 🎆"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CLEAR, Lang.T("Clear snow", "清空积雪"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_GUIDE, Lang.T("How to play", "玩法说明"));
@@ -2672,6 +2685,11 @@ static unsafe class Program
             case CMD_PALS:
                 world.PalsOn = !world.PalsOn;
                 SaveSetting("pals", world.PalsOn);
+                break;
+            case CMD_CALL:
+                if (paused) { paused = false; ShowWindow(overlay, SW_SHOWNOACTIVATE); }
+                world.CallPals();
+                SaveSetting("pals", true);
                 break;
             case CMD_SHOW:
                 if (paused) { paused = false; ShowWindow(overlay, SW_SHOWNOACTIVATE); }
