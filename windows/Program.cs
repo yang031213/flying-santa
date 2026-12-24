@@ -2130,7 +2130,8 @@ static unsafe class Program
     const uint TPM_RIGHTBUTTON = 0x2, TPM_RETURNCMD = 0x100;
     const int CMD_PAUSE = 1, CMD_CLEAR = 2, CMD_QUIT = 3, CMD_LIGHTS = 4, CMD_GUIDE = 5,
               CMD_SANTA = 6, CMD_TREES = 7, CMD_STRANDS = 8, CMD_SHOW = 9, CMD_LANGUAGE = 13, CMD_PALS = 14, CMD_CALL = 15,
-              CMD_LIGHT = 10, CMD_MEDIUM = 11, CMD_HEAVY = 12;
+              CMD_LIGHT = 10, CMD_MEDIUM = 11, CMD_HEAVY = 12,
+              CMD_MUSIC = 20, CMD_VOLUME = 30;   // + what to play, + how loud
 
     // --- structs
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
@@ -2290,6 +2291,8 @@ static unsafe class Program
             TreesOn = Setting("trees", true),
             PalsOn = Setting("pals", true),
         };
+        Music.Volume = Setting("musicVolume", 1);
+        Music.Choice = Setting("music", Music.Off);   // nobody likes a computer that suddenly starts to sing
 
         ShowWindow(overlay, SW_SHOWNOACTIVATE);
         AddTrayIcon();
@@ -2379,6 +2382,7 @@ static unsafe class Program
         double now = clock.Elapsed.TotalSeconds;
         float dt = (float)Math.Min(now - lastT, 1.0 / 20);
         lastT = now;
+        Music.Follow(paused, world);
         if (paused) return;
 
         UpdateMouse();
@@ -2498,10 +2502,13 @@ static unsafe class Program
     }
 
     static bool Setting(string key, bool def = false) => settings.TryGetValue(key, out var v) ? v == "1" : def;
+    static int Setting(string key, int def) => settings.TryGetValue(key, out var v) && int.TryParse(v, out int n) ? n : def;
 
-    static void SaveSetting(string key, bool value)
+    static void SaveSetting(string key, bool value) => SaveSetting(key, value ? 1 : 0);
+
+    static void SaveSetting(string key, int value)
     {
-        settings[key] = value ? "1" : "0";
+        settings[key] = value.ToString();
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(settingsPath));
@@ -2529,6 +2536,7 @@ static unsafe class Program
             (Render.HasPals ? "•  Little friends live on your windows: click one, stroke its head with the mouse, or pick it up and throw it 🐸\n•  Throw a snowball at the pig, and it throws one back\n•  Tray icon → Call all the little friends: all seven come out at once 🎉\n" : "") +
             "•  Throw a snowball at Santa and see what happens…\n" +
             "•  Hang fairy lights on your windows or across the whole screen: tray icon → Fairy lights\n" +
+            "•  Turn on the music box: tray icon → Background music 🎵\n" +
             "•  Leave it running on Christmas Eve: something happens at midnight 🎆\n\n" +
             "Find everything under the Santa hat in the system tray (bottom right; click ^ if you don't see it).",
             "桌面下雪啦！你可以这样玩：\n\n" +
@@ -2544,6 +2552,7 @@ static unsafe class Program
             (Render.HasPals ? "•  窗口上住着小伙伴：点一下，用鼠标来回摸摸头，或者按住拎起来甩出去 🐸\n•  拿雪球砸黄猪，它会砸回来\n•  托盘菜单里点“小伙伴全体集合”，七只一起跑出来 🎉\n" : "") +
             "•  拿雪球砸圣诞老人，看看会怎样……\n" +
             "•  挂灯串：可以挂在窗口上，也可以横跨整个屏幕，在托盘菜单里打开\n" +
+            "•  听八音盒：托盘菜单里点“背景音乐”，有三首圣诞歌 🎵\n" +
             "•  平安夜让它一直开着，零点有惊喜 🎆\n\n" +
             "所有开关都在屏幕右下角的圣诞帽图标里（没看到就点一下 ^）。");
         MessageBoxW(IntPtr.Zero, text, Lang.T("Welcome to WinterIsComing ❄", "欢迎来到 WinterIsComing ❄"), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST);
@@ -2632,7 +2641,7 @@ static unsafe class Program
 
     static void ShowMenu()
     {
-        IntPtr menu = CreatePopupMenu(), amount = CreatePopupMenu();
+        IntPtr menu = CreatePopupMenu(), amount = CreatePopupMenu(), music = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING | MF_GRAYED, UIntPtr.Zero, Lang.UntilChristmas(Now()));
         AppendMenuW(menu, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_PAUSE, paused ? Lang.T("Resume snow", "继续下雪") : Lang.T("Pause snow", "暂停下雪"));
@@ -2646,6 +2655,16 @@ static unsafe class Program
         AppendMenuW(menu, MF_STRING | (world.TreesOn ? MF_CHECKED : 0), (UIntPtr)CMD_TREES, Lang.T("Christmas trees 🎄", "圣诞树 🎄"));
         if (Render.HasPals) AppendMenuW(menu, MF_STRING | (world.PalsOn ? MF_CHECKED : 0), (UIntPtr)CMD_PALS, Lang.T("Little friends 🐸", "小伙伴 🐸"));
         if (Render.HasPals) AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CALL, Lang.T("Call all the little friends 🎉", "小伙伴全体集合 🎉"));
+        void Tune(int what, string name) => AppendMenuW(music, MF_STRING | (Music.Choice == what ? MF_CHECKED : 0), (UIntPtr)(CMD_MUSIC + what), name);
+        void Loudness(int how, string name) => AppendMenuW(music, MF_STRING | (Music.Volume == how ? MF_CHECKED : 0), (UIntPtr)(CMD_VOLUME + how), name);
+        Tune(Music.Off, Lang.T("Off", "关"));
+        Tune(Music.InTurn, Lang.T("All three in turn", "三首轮流"));
+        for (int k = 0; k < Song.All.Length; k++) Tune(Music.Only + k, Song.Name(k));
+        AppendMenuW(music, MF_SEPARATOR, UIntPtr.Zero, null);
+        Loudness(0, Lang.T("Quiet", "小声"));
+        Loudness(1, Lang.T("Medium", "中等"));
+        Loudness(2, Lang.T("Loud", "大声"));
+        AppendMenuW(menu, MF_POPUP | (Music.Choice != Music.Off ? MF_CHECKED : 0), (UIntPtr)(ulong)music.ToInt64(), Lang.T("Background music 🎵", "背景音乐 🎵"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_SHOW, Lang.T("Preview the midnight show 🎆", "预览零点烟花 🎆"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_CLEAR, Lang.T("Clear snow", "清空积雪"));
         AppendMenuW(menu, MF_STRING, (UIntPtr)CMD_GUIDE, Lang.T("How to play", "玩法说明"));
@@ -2657,7 +2676,7 @@ static unsafe class Program
         SetForegroundWindow(tray);   // so the menu closes when you click elsewhere
         int cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.X, pt.Y, tray, IntPtr.Zero);
         PostMessageW(tray, WM_NULL, IntPtr.Zero, IntPtr.Zero);
-        DestroyMenu(menu);   // also destroys the submenu
+        DestroyMenu(menu);   // also destroys the submenus
 
         switch (cmd)
         {
@@ -2708,6 +2727,14 @@ static unsafe class Program
             case CMD_HEAVY: Cfg.TargetFlakes = 500; break;
             case CMD_CLEAR: EndDrag(); world.ClearAll(); break;
             case CMD_QUIT: Quit(); break;
+            case >= CMD_MUSIC and < CMD_VOLUME:
+                Music.Choice = cmd - CMD_MUSIC;
+                SaveSetting("music", Music.Choice);
+                break;
+            case >= CMD_VOLUME:
+                Music.Volume = cmd - CMD_VOLUME;
+                SaveSetting("musicVolume", Music.Volume);
+                break;
         }
     }
 
@@ -2718,6 +2745,7 @@ static unsafe class Program
         Shell_NotifyIconW(NIM_DELETE, ref nid);
         DestroyWindow(overlay);
         DestroyWindow(tray);
+        Music.Quit();
         PostQuitMessage(0);
     }
 }
