@@ -40,16 +40,17 @@ sealed class SpriteSheet
     /// Draw a cell with its anchor at (x, y) in physical pixels. scale 1 = physical size of the art at 100%.
     /// still = snap to whole pixels, so things that don't move stay perfectly crisp.
     /// angle turns the picture (radians, clockwise when not flipped) around the point `pivotUp` art pixels above the anchor.
+    /// tall stretches it upwards from that same point (1.02 = 2% taller).
     public unsafe void Draw(uint* buf, int bw, int bh, int cell, float x, float y, float scale, bool flip = false,
-                            bool still = false, float angle = 0, float pivotUp = 0)
+                            bool still = false, float angle = 0, float pivotUp = 0, float tall = 1)
     {
         int w = Math.Max(1, (int)MathF.Round(cellW * scale / ArtScale));
         float k = w / (float)cellW;
         if (!scaled.TryGetValue((cell, w), out var sp))
             scaled[(cell, w)] = sp = Shrink(cell, w, Math.Max(1, (int)MathF.Round(cellH * k)));
-        if (MathF.Abs(angle) > 0.002f)
+        if (MathF.Abs(angle) > 0.002f || tall != 1)
         {
-            BlitTurned(buf, bw, bh, sp, x, y - pivotUp * k, anchorX * k, (anchorY - pivotUp) * k, angle, flip);
+            BlitTurned(buf, bw, bh, sp, x, y - pivotUp * k, anchorX * k, (anchorY - pivotUp) * k, angle, flip, tall);
             return;
         }
         float left = x - (flip ? cellW - anchorX : anchorX) * k, top = y - anchorY * k;
@@ -125,14 +126,14 @@ sealed class SpriteSheet
     }
 
     // The same, turned by an angle: (px, py) on screen is the point (ax, ay) of the sprite it turns around
-    static unsafe void BlitTurned(uint* buf, int bw, int bh, Sprite sp, float px, float py, float ax, float ay, float angle, bool flip)
+    static unsafe void BlitTurned(uint* buf, int bw, int bh, Sprite sp, float px, float py, float ax, float ay, float angle, bool flip, float tall)
     {
         float cs = MathF.Cos(angle), sn = MathF.Sin(angle), side = flip ? -1 : 1;
         int W = sp.W, H = sp.H;
         float x0 = float.MaxValue, y0 = x0, x1 = float.MinValue, y1 = x1;
         for (int c = 0; c < 4; c++)      // where the corners end up
         {
-            float u = (c & 1) * W - ax, v = (c >> 1) * H - ay;
+            float u = (c & 1) * W - ax, v = ((c >> 1) * H - ay) * tall;
             float x = px + side * (u * cs - v * sn), y = py + u * sn + v * cs;
             x0 = MathF.Min(x0, x); x1 = MathF.Max(x1, x); y0 = MathF.Min(y0, y); y1 = MathF.Max(y1, y);
         }
@@ -150,7 +151,7 @@ sealed class SpriteSheet
                 {
                     // turn the screen pixel back into the sprite's own frame
                     float dx = (x + 0.5f - px) * side;
-                    float u = dx * cs + dy * sn + ax - 0.5f, v = dy * cs - dx * sn + ay - 0.5f;
+                    float u = dx * cs + dy * sn + ax - 0.5f, v = (dy * cs - dx * sn) / tall + ay - 0.5f;
                     if (u <= -1 || v <= -1 || u >= W || v >= H) continue;
                     int iu = (int)MathF.Floor(u), iv = (int)MathF.Floor(v);
                     uint fx = (uint)((u - iu) * 256), fy = (uint)((v - iv) * 256);
